@@ -3181,7 +3181,17 @@ class LogicWindow(ModernUI):
         if hasattr(self, 'worker') and self.worker is not None:
             if self.worker.isRunning():
                 self.worker.stop()
-                self.worker.wait(50) # 等待旧线程结束
+                # 旧 worker 可能正卡在 XPS 命令上；不要立刻启动新扫描去抢
+                # 同一个 XPS socket，否则响应会串线。最多等 3 s，仍不退出
+                # 就拒绝本次启动并提示。
+                if not self.worker.wait(3000):
+                    self.log_error(
+                        "上一次扫描线程仍未退出（可能卡在位移台命令），"
+                        "已拒绝启动新扫描；请稍后重试或重启程序"
+                    )
+                    self.btn_cap.setEnabled(True)
+                    self.btn_cap.setText("🔴 采集")
+                    return
 
         # 2. 路径检查：飞扫使用“飞行扫描”页自己的范围/步长，不共用自动扫描
         #    飞扫页的“采集”按钮也按飞扫执行；自动扫描页始终是逐点扫描

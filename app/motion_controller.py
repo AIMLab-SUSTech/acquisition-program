@@ -2,7 +2,20 @@ from abc import ABC, abstractmethod
 import ctypes
 from ctypes import create_string_buffer, c_uint
 import os
+import socket
+import threading
 import time
+
+# XPS 的 newportxps 把 socket 超时写死为 3600 s，且同一连接没有命令锁；
+# 这里按 socket 加锁并把单条命令超时限制为 10 s，避免取消扫描后旧命令
+# 把新扫描永久卡死。
+_XPS_SOCKET_LOCKS: dict[int, threading.RLock] = {}
+_XPS_LOCKS_GUARD = threading.Lock()
+
+
+def _xps_socket_lock(sock) -> threading.RLock:
+    with _XPS_LOCKS_GUARD:
+        return _XPS_SOCKET_LOCKS.setdefault(id(sock), threading.RLock())
 
 class MotionController(ABC):
     def __init__(self):
@@ -93,6 +106,60 @@ class xps(MotionController):
             print(f'XPS 初始化失败: {e}')
             print('尝试使用底层驱动...')
             self._init_lowlevel(IP, username, password)
+        self._install_xps_socket_timeout()
+
+    def _install_xps_socket_timeout(self, timeout: float = 10.0) -> None:
+        """限制 newportxps 的单条 XPS 命令等待时间，并按 socket 串行化。
+
+        newportxps 的 ``XPS.__sendAndReceive`` 每次把 socket 超时设成 3600 s；
+        控制器偶发丢响应时，扫描线程会静默卡住数十分钟。这里替换成 10 s
+        超时；同一 socket 上的命令用锁串行化，避免响应被另一个线程读走。
+        """
+        try:
+            from newportxps.XPS_C8_drivers import XPS, bytes2str, str2bytes
+        except Exception as exc:
+            print(f"XPS 超时补丁不可用: {exc}")
+            return
+        if getattr(XPS, "_acq_timeout_patched", False):
+            return
+
+        def send_receive(driver_self, socket_id, command):
+            sockets = getattr(driver_self, "_XPS__sockets", None)
+            sock = sockets.get(socket_id) if sockets else None
+            if sock is None:
+                return -2, "invalid socket"
+            with _xps_socket_lock(sock):
+                try:
+                    sock.settimeout(timeout)
+                    sock.sendall(str2bytes(command))
+                    ret = bytes2str(sock.recv(4096))
+                    while ",EndOfAPI" not in ret:
+                        chunk = bytes2str(sock.recv(4096))
+                        if not chunk:
+                            return -2, "connection closed"
+                        ret += chunk
+                except socket.timeout:
+                    # 超时后关掉这条连接：晚到的响应会污染下一条命令，
+                    # 必须让用户重新“断开/连接位移台”。
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+                    return -2, f"timeout after {timeout:g}s; XPS socket closed"
+                except OSError as exc:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+                    return -2, str(exc)
+            try:
+                head, rest = ret[:-len(",EndOfAPI")].split(",", 1)
+                return int(head), rest
+            except Exception:
+                return -2, ret
+
+        XPS._XPS__sendAndReceive = send_receive
+        XPS._acq_timeout_patched = True
 
     def _init_lowlevel(self, IP, username, password):
         """备用方案：使用底层驱动"""

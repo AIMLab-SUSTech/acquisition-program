@@ -1,5 +1,43 @@
 # 变更记录
 
+## v1.4.9
+
+修复 XPS 位移台命令丢失响应时扫描无限挂起的问题。
+
+### 现象
+
+2026-12-03 15:57 的 91 点圆形扫描只写了第 1 帧（H5 `/data` 形状 `(1,1024,1024)`），
+之后 7 分钟无日志、无报错；`py-spy` 显示扫描线程卡在：
+
+```
+xps.move_by (motion_controller.py:245)
+  -> NewportXPS.move_stage
+  -> XPS.GroupMoveAbsolute
+  -> XPS.__sendAndReceive
+  -> socket.recv  (newportxps/XPS_C8_drivers.py:96)
+```
+
+此时 Y 轴实际已经到 13.1 mm、状态 Ready，说明运动完成了，但 XPS 的响应
+没有回到这一条命令；`newportxps` 把 socket 超时写死为 **3600 s**，所以线程
+静默等待，上层拿不到异常。
+
+### 修复
+
+- `motion_controller.xps` 替换 `newportxps` 的 `__sendAndReceive`：
+  - 单条 XPS 命令超时从 3600 s 降为 **10 s**；
+  - 同一 socket 的命令用锁串行化，避免取消/重启扫描时两个线程读串响应；
+  - 超时/连接错误时关闭该 socket，提示用户“断开→重新连接位移台”。
+- `start_scan` 不再只等旧 worker 50 ms：最多等 3 s，旧线程仍在跑就拒绝
+  新扫描并明确报错，避免新扫描继续抢同一个 XPS socket。
+- 新增 `docs/INCIDENT_2026-12-03_xps_hang.md` 记录现场堆栈和恢复方式。
+
+### 验证
+
+- 合成 socket 测试：10 s 后返回 `(-2, timeout after 10s; XPS socket closed)`，
+  不再无限等待；
+- 正常 XPS 连接/读位置/读加速度仍通过；
+- 离线 44 场景、203 断言、13 单元测试、smoke 全部通过。
+
 ## v1.4.8
 
 XPS 轴组扩展到 Group5/Group6，适配 Group6 的 IMS300CCHA 高速台。
