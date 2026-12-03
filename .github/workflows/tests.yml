@@ -23,4 +23,6 @@ jobs:
 
       # 只跑纯逻辑测试（像元表、position_trace 窗口统计），不接触相机/位移台
       - name: 单元测试
+        env:
+          PYTHONIOENCODING: utf-8
         run: python -m unittest discover -s tests -v

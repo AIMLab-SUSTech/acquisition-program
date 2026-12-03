@@ -23,6 +23,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 
@@ -70,31 +71,40 @@ def normalize(model: str) -> str:
     return re.sub(r"[^0-9a-z]+", "", str(model or "").lower())
 
 
+def _warn(message: str) -> None:
+    """控制台编码不支持中文时（如 CI 的 cp1252）退化为可编码文本。"""
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(message.encode(encoding, "replace").decode(encoding, "replace"))
+
+
 def _read_file(path: Path) -> dict[str, float]:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        print(f"警告：读取像元表失败（{path}）：{exc}")
+        _warn(f"警告：读取像元表失败（{path}）：{exc}")
         return {}
     try:
         raw = json.loads(text)
     except json.JSONDecodeError as exc:
-        print(f"警告：像元表格式错误（{path}）：{exc}，本次按空表处理")
+        _warn(f"警告：像元表格式错误（{path}）：{exc}，本次按空表处理")
         return {}
     if not isinstance(raw, dict):
-        print(f"警告：像元表应为 {{型号: 像元µm}} 对象（{path}），已忽略")
+        _warn(f"警告：像元表应为 {{型号: 像元µm}} 对象（{path}），已忽略")
         return {}
     table: dict[str, float] = {}
     for model, value in raw.items():
         try:
             um = float(value)
         except (TypeError, ValueError):
-            print(f"警告：像元表 {model!r} 的值不是数字（{value!r}），已忽略")
+            _warn(f"警告：像元表 {model!r} 的值不是数字（{value!r}），已忽略")
             continue
         if not math.isfinite(um) or not MIN_UM <= um <= MAX_UM:
-            print(f"警告：像元表 {model!r} 的值超出范围（{value!r}），已忽略")
+            _warn(f"警告：像元表 {model!r} 的值超出范围（{value!r}），已忽略")
             continue
         table[str(model)] = um
     return table
