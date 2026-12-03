@@ -17,6 +17,10 @@ jobs:
       - name: 语法编译
         run: python -m compileall -q app deploy tests
 
-      # 只跑纯逻辑测试（像元表等），不接触相机/位移台
+      # test_position_trace_nan 需要 numpy；CI 的干净 Python 没有预装
+      - name: 安装测试依赖
+        run: python -m pip install --disable-pip-version-check numpy
+
+      # 只跑纯逻辑测试（像元表、position_trace 窗口统计），不接触相机/位移台
       - name: 单元测试
         run: python -m unittest discover -s tests -v
