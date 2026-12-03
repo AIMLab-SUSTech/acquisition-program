@@ -1,12 +1,47 @@
-# Python 缓存文件
+# ---- Python ----
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# JetBrains IDE 配置
+# ---- 采集数据（体积大、含实验信息，不入库）----
+data/
+app/data/
+*.h5
+*.hdf5
+*.tif
+*.tiff
+*.csv
+
+# ---- 交接用的离线样例（小样，随仓库提交）----
+!samples/**/*.h5
+!samples/**/*.tif
+!samples/README.md
+
+# ---- 厂商 SDK / 离线安装包（体积大、不便再分发）----
+vendor/
+*.whl
+*.exe
+
+# ---- 日志与临时文件 ----
+*.log
+*.tmp
+*.bak
+~$*
+
+# ---- 本机部署记录（含现场 IP/序列号/路径，按需本地保留）----
+deploy/DEPLOYMENT_RECORD.md
+docs/local/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
 .idea/
-*.iml
-*.ipr
-*.iws
-*.png
-data
+Thumbs.db
+desktop.ini

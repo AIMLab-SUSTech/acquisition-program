@@ -1,0 +1,30 @@
+{
+  "source": "samples\\split_trace_no_frame_idx\\scandata.h5",
+  "out_dir": "samples\\split_trace_no_frame_idx\\recovered",
+  "source_total_frames": 4,
+  "boundaries": [
+    0,
+    4
+  ],
+  "applied": true,
+  "overwrite": false,
+  "sessions": [
+    {
+      "index": 1,
+      "start": 0,
+      "end": 4,
+      "frames": 4,
+      "file": "samples\\split_trace_no_frame_idx\\recovered\\scandata_session1.h5",
+      "trace": {
+        "copied": false,
+        "samples": 0,
+        "reason": "source trace lacks frame_idx (cannot assign frames)"
+      },
+      "source_sessions": []
+    }
+  ],
+  "notes": [
+    "按确认边界拆分；源文件未修改。",
+    "frame_id 与轨迹 frame_idx 保留源文件全局编号，frame_id_offset 给出起点。"
+  ]
+}

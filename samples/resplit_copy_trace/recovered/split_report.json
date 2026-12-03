@@ -1,0 +1,64 @@
+{
+  "source": "samples\\resplit_copy_trace\\scandata.h5",
+  "out_dir": "samples\\resplit_copy_trace\\recovered",
+  "source_total_frames": 11,
+  "boundaries": [
+    0,
+    5,
+    11
+  ],
+  "applied": true,
+  "overwrite": false,
+  "sessions": [
+    {
+      "index": 1,
+      "start": 0,
+      "end": 5,
+      "frames": 5,
+      "file": "samples\\resplit_copy_trace\\recovered\\scandata_session1.h5",
+      "trace": {
+        "copied": true,
+        "samples": 5,
+        "unassigned": 0,
+        "frames_with_trace": 5,
+        "covered_all": true,
+        "segment_ids": 5,
+        "reason": ""
+      },
+      "source_sessions": [
+        {
+          "source": "session_000",
+          "start": 0,
+          "end": 5
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "start": 5,
+      "end": 11,
+      "frames": 6,
+      "file": "samples\\resplit_copy_trace\\recovered\\scandata_session2.h5",
+      "trace": {
+        "copied": true,
+        "samples": 6,
+        "unassigned": 0,
+        "frames_with_trace": 6,
+        "covered_all": true,
+        "segment_ids": 6,
+        "reason": ""
+      },
+      "source_sessions": [
+        {
+          "source": "session_000",
+          "start": 0,
+          "end": 6
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "按确认边界拆分；源文件未修改。",
+    "frame_id 与轨迹 frame_idx 保留源文件全局编号，frame_id_offset 给出起点。"
+  ]
+}

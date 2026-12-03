@@ -1,0 +1,12 @@
+python==3.11.18
+numpy==2.4.6
+h5py==3.16.0
+matplotlib==3.11.2
+pillow==13.0.0
+scipy==1.17.1
+PyQt6==6.12.0   # conda 包名 pyqt，Qt 6.12.0
+pylablib==1.4.5
+newportxps==2026.1.1
+pythonnet==3.2.1
+requests==2.34.2
+pco==2.6.0      # vendor\PCO_SW_PCOPYTHON.zip 内的 win_amd64 wheel 离线安装

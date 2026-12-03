@@ -1,0 +1,39 @@
+name: acquisition_env
+channels:
+  - defaults
+dependencies:
+  # 只用 conda 提供解释器：numpy/h5py/PyQt6 等固定版本走 pip（见下）。
+  # 原因：conda 的包名与本项目实际用的 PyQt6 不一致（conda 的 pyqt 是 PyQt5），
+  # 且这批固定版本只有在 pip 上才齐全，混用两个渠道会解不出环境。
+  - python=3.11.18
+  - pip
+  - pip:
+      - numpy==2.4.6
+      - h5py==3.16.0
+      - matplotlib==3.11.2
+      - pillow==13.0.0
+      - scipy==1.17.1
+      - PyQt6==6.12.0
+      - pylablib==1.4.5
+      - newportxps==2026.1.1
+      - pythonnet==3.2.1
+      - requests==2.34.2
+      # pco 不在这里装：deploy\install_env.ps1 会用 vendor\PCO_SW_PCOPYTHON.zip
+      # 里的 win_amd64 wheel 离线安装，避免 PyPI 网络/版本问题。
+      # 可选驱动/独立示例依赖，按实际使用的设备启用（默认不装）：
+      # - ids-peak==1.17.0
+      # - ids-peak-ipl==1.18.0
+      # - pyvcam             # hardware/Photometrics
+      # - pypylon            # camera.py 中的 Basler
+      # - opencv-python      # hardware/QHY 独立示例
+      # - imagingcontrol4
+      # arena_api (Lucid)：按厂商 Arena SDK 说明安装。
+      # Galaxy 的 gxipy 已包含在 hardware/Galaxy/gxipy，仍需安装厂商 SDK。
+      # 各厂商原生 SDK、相机驱动和 Newport CONEX-CC 软件需单独安装。
+
+# 新建环境：deploy\install_env.ps1
+# 手动等价：conda create -n acquisition_env python=3.11.18 pip
+#           conda run -n acquisition_env python -m pip install <上面 pip 列表>
+#           python -m pip install --no-deps <vendor 里的 pco win_amd64 wheel>
+# 激活环境：conda activate acquisition_env
+# 启动程序：python main.py

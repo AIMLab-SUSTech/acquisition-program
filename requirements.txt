@@ -1,0 +1,30 @@
+# 采集程序 Python 依赖（Windows x64 / Python 3.11）
+#
+# 推荐用 deploy/install_env.ps1 建环境；也可手动：
+#   conda create -n acquisition_env python=3.11.18 pip
+#   conda run -n acquisition_env python -m pip install -r requirements.txt
+#
+# 版本为已验证组合，改动请同步 app/project_environment.yaml 与 deploy/env_versions.txt。
+
+numpy==2.4.6
+h5py==3.16.0
+matplotlib==3.11.2
+pillow==13.0.0
+scipy==1.17.1
+PyQt6==6.12.0
+pylablib==1.4.5
+newportxps==2026.1.1
+pythonnet==3.2.1
+requests==2.34.2
+
+# PCO 相机 SDK（仅用 PCO 时需要）。官方发布物为 vendor 离线 wheel，
+# 也可以在 PCO 官网下载 PCOPYTHON 后把 pco-*-win_amd64.whl 装进环境。
+pco==2.6.0
+
+# 可选相机/示例依赖（按需取消注释）：
+# ids-peak==1.17.0
+# ids-peak-ipl==1.18.0
+# pyvcam            # Photometrics
+# pypylon           # Basler
+# opencv-python     # QHY 示例
+# imagingcontrol4

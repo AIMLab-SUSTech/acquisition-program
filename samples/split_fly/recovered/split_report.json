@@ -1,0 +1,40 @@
+{
+  "source": "samples\\split_fly\\scandata.h5",
+  "out_dir": "samples\\split_fly\\recovered",
+  "source_total_frames": 9,
+  "boundaries": [
+    0,
+    9
+  ],
+  "applied": true,
+  "overwrite": false,
+  "sessions": [
+    {
+      "index": 1,
+      "start": 0,
+      "end": 9,
+      "frames": 9,
+      "file": "samples\\split_fly\\recovered\\scandata_session1.h5",
+      "trace": {
+        "copied": true,
+        "samples": 9,
+        "unassigned": 0,
+        "frames_with_trace": 9,
+        "covered_all": true,
+        "segment_ids": 9,
+        "reason": ""
+      },
+      "source_sessions": [
+        {
+          "source": "session_000",
+          "start": 0,
+          "end": 9
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "按确认边界拆分；源文件未修改。",
+    "frame_id 与轨迹 frame_idx 保留源文件全局编号，frame_id_offset 给出起点。"
+  ]
+}

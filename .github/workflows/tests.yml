@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 语法编译
+        run: python -m compileall -q app deploy tests
+
+      # 只跑纯逻辑测试（像元表等），不接触相机/位移台
+      - name: 单元测试
+        run: python -m unittest discover -s tests -v

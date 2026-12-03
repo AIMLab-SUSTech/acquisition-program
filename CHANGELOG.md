@@ -1,0 +1,447 @@
+# 变更记录
+
+## v1.4.8
+
+XPS 轴组扩展到 Group5/Group6，适配 Group6 的 IMS300CCHA 高速台。
+
+### 轴组与飞扫
+
+- “轴组 X/Y”下拉框从 Group1–4 扩展到 **Group1–6**；Group6 映射为
+  IMS300CCHA 高速台（0–300 mm，最大 200 mm/s、**600 mm/s²**），其余为 MFA
+  （25 mm、2.5 mm/s、7.5 mm/s²）。
+- 修正加速度读数：`axis_accel()` 原来读 `newportxps` 的 stage 元数据
+  `max_accel`（system.ini 的 450），现改为读控制器当前 SGamma 的
+  `PositionerSGammaParametersGet`（600）；另加 `axis_max_acceleration()` 读
+  `PositionerMaximumVelocityAndAccelerationGet`（600），`axis_max_velocity()`
+  也改读控制器上限（200），不再依赖 system.ini 缓存。
+- 飞扫位置轨迹的时长估算改用所选轴的真实 `axis_accel`（原来硬编码 7.5），
+  高速轴不会再被高估几十倍。
+- 飞扫速度上限仍由 `axis_max_velocity` 自动更新；短行程会按
+  `v_peak≈sqrt(a·L)` 提示达不到设定速度。
+- 未 homed 的轴组（`Not referenced`）仍拒绝连接、不会自动回零；Group6 当前
+  `Ready`，但 Group1–3 未 homed，GUI 选 Group6 + Group1 连接会明确报错。
+
+### 实机验证（2026-12-03，Group6）
+
+- 最大速度/加速度/行程读取：200 mm/s、600 mm/s²、0–300 mm；
+- 速度设置 20/50/100/200 mm/s 回读正确；
+- 0.5 mm 小行程 + 0.2 mm 异步移动 + 3 mm@50 mm/s 均正常，位置回到 8.000 mm；
+- `/position_trace`（XPS Gathering，divisor=5）约 **1.96–2.00 kHz**，
+  短测 811/1013 点，未截断；
+- 详见 `docs/XPS_GROUP6_TEST_2026-12-03.md`。
+
+## v1.4.7
+
+新增 Andor 560 MHz 读出模式切换。
+
+### 560 MHz 的正确入口
+
+- 实机确认：560 MHz 不是 `PixelReadoutRate` 的枚举值（SDK 只列
+  10/100/200/280 MHz），而是 **`PixelReadoutRateMapper`** 的两个模式：
+  `200 MHz - lowest noise`（默认）与 `560 MHz - fastest readout`。SOLIS 的
+  “560 MHz - fastest readout”下拉就是后者。
+- 驱动新增 `readout_modes()`、`get_readout_mode()`、`set_readout_mode()`；
+  原 `readout_rates()/set_readout_rate()` 保留作底层枚举/兼容。
+- “3. 相机参数 → 读出速率”改为按 mapper 填充，选 560 后保持 16-bit：
+  实机回读 `BitDepth=16 Bit`，`PixelReadoutRate=280 MHz`，`ReadoutTime` 约
+  9.5–10 ms（200 模式约 26–27 ms）。
+
+### 其他
+
+- 切换时停/起采集，重新应用 16-bit 档，同步界面位深/饱和度；扫描中禁止切换，
+  扫描结束自动恢复可用。
+- H5 根属性新增 `camera_readout_mode`（如 `560 MHz - fastest readout`）；
+  `camera_readout_rate` 记录实际 `PixelReadoutRate`（如 `280 MHz`）。
+- 相机断开、重新打开、切换快门后都会刷新下拉框。
+
+### 实测（2026-12-02，Zyla 5.5 SN VSC-07377）
+
+- 最低曝光：200 模式 25.41 µs，560 模式 9.24 µs；16/12-bit 相同。
+- 1024²：560 模式帧周期约 19.1 ms（52.4 fps），200 模式约 52.3 ms（19.1 fps）。
+- 2048²：560 模式实测约 22.6–22.8 ms（43.8–44.3 fps），200 模式约 54.6–54.8 ms。
+- 全幅 2560×2160：560 模式约 29.3–29.9 ms（33.4–34.1 fps，受 USB3 吞吐限制），
+  200 模式约 54.5–55.3 ms（18.1–18.4 fps）。
+- 详见 `docs/ANDOR_READOUT_2026-12-02.md`。
+
+### 验证
+
+- `readout_rate_switch` 场景：下拉包含 560/200 模式，560 保持 16-bit，
+  200 切回低噪声，H5 写入 `camera_readout_mode`/`camera_readout_rate`。
+- 离线场景 44 个、断言 203 项全部通过。
+
+## v1.4.6
+
+处理飞扫短曝光下的 NaN 诊断量与相机断电导致的 SDK 崩溃说明。
+
+### 飞扫窗口统计的 NaN
+
+- `median_speed`、`spacing_all` 改为先过滤非有限值再取中位数：曝光窗内轨迹样本
+  不足（每帧 <2 点）时不再触发 `Mean of empty slice` / `All-NaN slice` 等
+  RuntimeWarning，结果仍为 NaN。
+- `/position_trace` 新增 `window_stats_valid_frames`（有效帧数）与
+  `window_stats_note`（不可用原因：窗口样本不足，可增大曝光或提高轨迹采样率）；
+  根属性同步写 `fly_trace_window_stats_frames`、`fly_trace_window_stats_note`。
+- 25 µs 曝光 + 2 kHz 轨迹时，每帧曝光窗平均不到 1 个采样点，`median_window_*`
+  全为 NaN 属于预期；这些是诊断量，不影响 `/data`、`/x`、`/y`。
+
+### 相机断电提示
+
+- 相机打开成功后日志提示：“实时预览/采集期间不要直接给相机断电；需要断电请先点
+  ‘断开相机’”。本次实测的退出是 `atdevregcam.dll` 的 0xC0000005 访问冲突
+  （Windows 事件日志确认），不是 Python 异常，程序内无法捕获。
+
+### 验证
+
+- 新增 `tests/test_position_trace_nan.py`：25 µs 与 5 ms 两种曝光，前者安静返回 NaN
+  并给出原因，后者统计量有效且无警告。
+- 离线 H5 场景 43 个、断言 199 项仍全部通过。
+
+## v1.4.5
+
+按复审（20261201-03 第五轮）修复追加预检与登记之间的身份不一致。
+
+### 预检身份随句柄返回
+
+- `_validate_append_target()` 打开 H5 后立即对**该句柄**取身份（`fstat`），
+  并随校验结果返回 `file_key`；取不到身份则拒绝追加。
+- `_prepare_scan_target()` 直接登记返回的 `file_key`，不再在关闭校验句柄后
+  按路径重新 `stat`——消除了“校验的是一份、登记的是另一份”的窗口。
+- 追加首帧仍用 `r+` 打开后按句柄核验，与预检返回的身份比较；不符即拒绝。
+
+### 验证
+
+- 新增 `race_precheck_swap`：预检通过后换入同帧数、不同 ROI 偏移的 H5；
+  替换文件 SHA-256 不变、帧数仍 5、状态与 `marker` 保留。
+- 离线场景 43 个、断言 199 项全部通过。
+
+## v1.4.4
+
+按复审（20261201-03 第四轮）修复身份检查与打开之间的竞态，以及二次拆分偏移。
+
+### 句柄级文件身份
+
+- 逐帧写入改为**先打开、再核验该句柄的身份**（`os.fstat(f.id.get_vfd_handle())`），
+  并用同一个句柄写入；不再依赖“先 stat 路径、再 open”的检查，消除了中间被替换的
+  窗口。
+- 新建首帧用 `x`；追加首帧和后续帧用 `r+`，打开后句柄身份不符立即关闭并拒绝写入。
+- 轨迹写入与收尾同样先打开 `r+`、核对句柄身份后再写；`_committed_frames` 也按句柄
+  核对，身份不符返回 0。
+- 回归覆盖：路径检查被伪造成通过后替换文件（新建/追加）、轨迹写入前替换、收尾前
+  替换；替换文件字节与状态均保持不变。
+
+### 二次拆分的 `frame_id_offset`
+
+- `frame_id_offset` 改为副本实际保留的第一个 `frame_id`，不再用分段下标；
+  副本再次拆分后偏移仍与 `/frame_id`、轨迹 `frame_idx` 对齐。
+
+### 验证
+
+- 离线场景 42 个、断言 198 项全部通过。
+
+## v1.4.3
+
+按复审（20261201-03 第三轮）修复首帧后的目标替换与拆分副本轨迹串段。
+
+### 后续帧的文件身份
+
+- 新建首帧用 `x` 独占创建；追加首帧用 `r+` 打开既有文件（不会凭空新建）。
+- 此后每一帧打开前都核对文件身份（卷号 + 文件索引），并统一用 `r+`：
+  首帧提交后目标被替换/移走时，后续帧直接失败，不会写进替换文件，也不会在
+  目标被移走时新建只有部分数据集的残缺 H5。
+- 收尾/轨迹的身份核对保留；此时写入已不会发生。
+
+### 拆分副本的轨迹帧号与覆盖状态
+
+- 轨迹按副本实际保留的 `frame_id` 集合筛选 `frame_idx`，不再用文件位置区间；
+  对副本再次拆分时不会把另一段的轨迹串进来。
+- 根属性 `fly_trace_covers_frames` 改为“获得轨迹映射的帧集合是否覆盖副本全部帧”，
+  并新增 `fly_trace_frames_with_trace`；组内同步 `frames_with_trace`/`covers_all_frames`。
+- 采样数与 `frame_index_base` 仍按副本内容重算。
+
+### 验证
+
+- 离线场景 38 个、断言 192 项全部通过。
+
+## v1.4.2
+
+按复审（20261201-03 第二轮）修复追加写入与飞扫帧号的剩余问题。
+
+### 追加目标身份与归属
+
+- 追加校验通过时登记文件身份（卷号 + 文件索引）；首帧写入前再核对，目标被替换/
+  重建则拒绝写入，**不登记归属**，收尾与轨迹都不会碰替换后的文件。
+- 收尾与轨迹写入前也核对身份；文件在写入过程中被换掉时放弃写入并记录原因。
+- 复现场景：5 帧目标校验后换成 6 帧文件 → 首次追加拒绝，替换文件 SHA-256 不变、
+  原 `scan_status=completed` 保留。
+
+### 单帧失败后的帧号一致性
+
+- 首帧写盘失败即停止采集（`worker.stop()`），后续帧不再提交；
+  不再出现“采集了 0/2、H5 只有 0/1、TIFF 是 scan_000/scan_002”的错位。
+- 有失败计数时 `_write_scan_to_h5` 直接拒绝后续帧，TIFF 只在 H5 提交成功后写。
+
+### 追加前的几何与标定校验
+
+- 增加实际硬件 ROI（`hw_roi_size`/`hw_roi_offset`/`sw_crop_offset`/`roi_steps`）
+  与物面标定（`object_pixel_size_um`）校验；软件偏移相同、硬件 ROI 或物面采样
+  不同也会拒绝。
+- 会话记录保存本段硬件 ROI、物面标定与台面绝对原点
+  （`stage_origin_x_mm`/`stage_origin_y_mm`）。
+
+### 拆分工具轨迹元数据
+
+- 源轨迹缺 `frame_idx`、区间内无采样或本身无轨迹时，不生成轨迹组，
+  根属性 `fly_trace_available=0`、`fly_trace_samples=0` 并写明原因；
+- 有轨迹时按副本实际内容重算 `fly_trace_samples`/`frame_max_idx`/`covers_frames`，
+  组内 `available`/`n_samples` 同步更新，不再保留源文件的 50 个采样计数。
+
+### 验证
+
+- 离线场景 33 个、断言 187 项全部通过。
+
+## v1.4.1
+
+按复审（20261201-03）修复三处数据完整性问题。
+
+### 目标文件归属
+
+- 新增 `_session_owns_file`：只有本会话用独占创建成功、或追加打开并通过预检的文件，
+  才允许写收尾元数据、`/position_trace` 和逐帧 TIFF。
+- 目标文件在启动检查后被抢占时：写入失败、收尾**完全不打开**该文件（字节不变、
+  原有 `scan_status` 不被改写），也不产生新的 TIFF。
+- TIFF 改为在 H5 写成功之后才写；H5 没提交的帧不会留下 TIFF。
+
+### 半帧失败回滚
+
+- `_append_frame` 把五个帧级数组的写入包成一个提交点：任一数组失败就一起回滚到
+  写入前长度，不再出现 `/data` 比 `/y`、`/frame_id` 长。
+- 首帧建数据集失败时删除半成品节点。
+- 收尾若发现长度仍不一致，统一截断到共同完整前缀，记 `repaired_prefix=true`，
+  并按前缀帧数报告；`scan_error` 写明“已截断到 N 帧完整前缀”。
+- 轨迹写入接受 `max_frames`：超出已提交帧的采样标 `frame_idx=-1` 并记
+  `truncated`；帧级轨迹数组按文件全长对齐（前置会话补 NaN）。
+
+### 追加参数校验
+
+- 追加前除 ROI 尺寸外，还核对 ROI **偏移**、`position_axis_mapping`、坐标原点/
+  坐标系、`camera_pixel_size_um`、`fly_calc_pixel_size_um`、`processing_state`、
+  `has_dark`；任一项存在且不同即拒绝，提示新建目录。
+- 允许变化的曝光、波长写入各自会话（`exposure_ms`、`wavelength_nm`）。
+- 会话记录新增 `roi_w`/`roi_h`/`offset_x`/`offset_y`/`position_axis_mapping`/
+  `position_origin`/`position_coordinate_frame`/`camera_pixel_size_um`/
+  `fly_calc_pixel_size_um`/`processing_state`。
+
+### 拆分工具
+
+- 默认预览不写文件；副本默认**独占创建**，`--overwrite` 才覆盖。
+- 轨迹随副本复制并按区间过滤，更新 `frame_index_base`/`truncated`；
+  无轨迹或无采样时把根属性 `fly_trace_available` 置 0 并写明原因。
+- 会话记录按副本重算区间，跨边界标 `split_partial`。
+
+### 文档与时间
+
+- 所有 `*_utc` 改为 UTC（`+00:00`）ISO-8601。
+- 字段表补 `scan_status=write_failed`、`repaired_prefix`、追加校验与会话新增属性。
+- 离线场景 28 个、断言 180 项全部通过。
+
+## v1.4.0
+
+按复审意见（P1/P2）加强写盘保护与会话可追溯性。布局仍是 `/data`、`/x`、`/y`
+加根属性，新增 `/sessions` 与若干增量字段。
+
+### 写盘保护
+
+- **覆写不再删目录**：目录确认只做路径检查；覆写/追加询问移到最终确认之后。
+  覆写改为把旧目录改名为 `<name>__backup_<时间>`（同卷），失败时退到目录内
+  `_backup_<时间>/`，仍失败则中止且不动旧数据。
+- **新建独占创建**：本次会话第一次写盘用 `h5py` 模式 `x`；目标文件若在启动检查后
+  出现，写入失败并标 `write_failed`，不会静默追加。
+- **追加先校验**：`/data` 必须三维、uint16、可扩展、按帧分块，ROI 尺寸一致，
+  `/x`、`/y`（以及已有 `/frame_id`、`/frame_time_s`）长度一致；手动单帧文件拒绝追加；
+  已有非空飞扫轨迹时拒绝追加飞扫，提示改用新目录。
+- **写盘结果进入收尾**：写帧失败会计数，收尾核对 `data/x/y/frame_id/frame_time_s`
+  五个节点是否齐全、长度是否一致；`completed` 只给“写完且一致”，否则标
+  `aborted` / `write_failed`，`scan_error` 写真实原因，并只报告实际写成功的前缀帧数。
+
+### 会话记录
+
+- 新增 `/sessions/session_NNN`：`[start_frame,end_frame)`、`frames`、`status`、
+  `acquisition_mode`、`frame_time_source`、`exposure_ms`、`dark_source`、
+  `dark_tiff_path`、`tiff_first_frame`/`tiff_count`、`trace_available`/
+  `trace_frame_base`、`created_utc`/`finished_utc`。
+- 旧文件首次追加时先补一段 `legacy_unknown`（边界可知、时刻 NaN）。
+- 保留 `append_sessions`、`appended_from_frame`（指向最后一段），旧代码仍可读。
+- TIFF 改为按文件内全局帧号命名（`scan_005.tif`…），追加不覆盖历史；
+  暗场按会话命名（`dark_session001.tif`），第一段会话另写 `dark.tif` 兼容旧脚本。
+- `/position_trace` 的 `frame_idx` 统一为文件内全局帧号，记录 `frame_index_scope`、
+  `frame_index_base`。
+
+### 帧时刻
+
+- worker 读到帧时取 `time.perf_counter()` 并随信号传给主线程，`/frame_time_s`
+  记录该时刻（`frame_time_source=host_read`），不再受显示/TIFF/H5 写盘延迟影响；
+  旧调用回退写盘时刻时标 `write_side`。
+- 新写的 `*_utc` 使用带时区偏移的 ISO-8601；历史无时区文本保持原样。
+
+### 拆分工具
+
+- `app/tools/split_appended_scan.py` 默认只打印候选区间预览（含原点命中、已有会话、
+  `appended_from_frame`），不写文件；用 `--boundaries 0,5,9` 或
+  `--frames-per-scan N` 确认后才生成副本，副本重算帧数/长度状态并保留全局帧号。
+
+### 验证与文档
+
+- 离线场景 20 个、断言 166 项全部通过（覆写取消、备份被占用、目标文件抢占、
+  写盘失败、节点缺失、连续两次追加、飞扫追加与冲突、ROI 不一致、写盘延迟等）。
+- 更新 `docs/H5_FIELDS_ACQUISITION.md`；新增
+  `docs/VERIFICATION_2026-12-01.md`；样例见 `samples/`。
+
+## v1.3.1
+
+### 修复：选“覆写”却变成“追加”
+
+现象：目录里已有 `scandata.h5` 时选择覆写，偶尔提示文件被占用，采集仍然开始，
+新数据被追加到旧文件（例如 `data/261130_usaf_anodor/scandata.h5` 里出现
+273 帧 = 3 次 91 帧扫描；每次扫描的 `/x`、`/y` 都从 0 重新开始）。
+
+原因：`confirm_directory()` 用 `shutil.rmtree()` 删除旧目录，异常只写一行日志就
+继续；随后 `_write_scan_to_h5()` 发现文件还在，按“追加”分支写入。文件被
+MATLAB/HDFView/其他脚本打开、或杀毒软件短暂占用时就会触发。
+
+修复：
+
+- 删除失败时弹出“无法覆写目录”，指明具体被占用的文件，可**重试**或**取消**；
+  取消则整次采集不启动，绝不静默降级为追加；
+- 删除前先探测 `scandata.h5` 可写性；清只读属性后删除，并对短暂占用重试 3 次；
+- 采集开始前再检查一次目标文件：确认覆写后文件仍存在就中止（写盘前兜底）；
+- 用户**明确选“追加”**时保留原行为，并写入 `append_sessions`、
+  `last_append_utc`、`appended_from_frame`，事后能看出文件被追加过。
+
+### 新增：拆分被追加写坏的数据
+
+`app/tools/split_appended_scan.py`：按 `/x`、`/y` 回到原点把一份混合文件切成
+多个 `scandata_sessionN.h5`（只读源文件，另存副本），并写 `split_report.json`。
+已用 `data/261130_usaf_anodor` 验证：273 帧 → 3×91 帧。
+
+### 验证
+
+离线夹具新增 4 个覆写/追加场景（占用时取消、正常覆写、显式追加、写盘前兜底），
+场景总数 12、断言 145 项全部通过。
+
+## v1.3.0
+
+按交接文档（`docs/reference/TASK.md`、`hdf5_files.md`）完善 H5 数据语义。**布局不变**：
+仍是 `/data`、`/x`、`/y` 加根属性，新增内容全部是增量字段，旧读取端不受影响。
+完整字段表见 [docs/H5_FIELDS_ACQUISITION.md](docs/H5_FIELDS_ACQUISITION.md)。
+
+### 单位与参数来源
+
+- 新增 `software_version`、`acquisition_mode`（逐点/飞扫/手动单帧）、`intensity_axes`、
+  `intensity_unit`、`wavelength_unit`、`exposure_time_unit`、`frame_time_unit` 等，
+  不再需要按版本猜单位。
+- 像元拆成三个概念并带来源：相机物理像元 `camera_pixel_size_um`（来源记在
+  `camera_pixel_size_source`）、飞扫计算像元 `fly_calc_pixel_size_um`（来源
+  `gui_fly_pixel_setting`）、可选物面标定 `object_pixel_size_um`（飞扫页新增输入框，
+  留空则不写，不用 0 冒充未知）。
+- 旧字段 `pixel_size`、`pixel_size_um`、`wavelength`、`exposure_time` 原样保留，
+  由 `legacy_pixel_size_note` 说明含义。
+
+### 处理状态
+
+- 新增 `processing_state`：按实际执行分支写 `raw` 或 `dark_subtracted_clipped`，
+  同时记录 `processing_state_source`、`dark_source`（本次采集/复用会话/无）、
+  `dark_shape`、`dark_tiff_path`。
+- 修复手动单帧 `has_dark` 读取扫描暗场变量的问题：现在取本分支实际使用的 `cmi_dark`，
+  没有暗场时按未扣暗处理，不再对 `None` 做减法。
+- TIFF 处理阶段单独记录：`tiff_frames_enabled`、`tiff_frames_state`、
+  `tiff_frame_count`；手动单帧保留扣暗前 `raw_data/scandata.tif` 并记录路径与阶段。
+- 手动单帧不再覆盖同目录的扫描文件：已有三维 `/data` 时改存 `scandata_manual.h5`。
+
+### 位置、时间与写盘状态
+
+- 新增 `/frame_id`（int64，0…K-1，与写盘帧一一对应）和 `/frame_time_s`
+  （主机单调时钟，相对扫描起点）。
+- `/x`、`/y` 明确 `position_unit=mm`、`position_origin=first_frame`、
+  `position_coordinate_frame=logical_scan_xy`、`position_axis_mapping`；
+  另记台面绝对原点 `stage_origin_x_mm`、`stage_origin_y_mm`。
+- 飞扫：根属性记录 `fly_trace_available` / `fly_trace_reason` / `fly_trace_source` /
+  `fly_trace_time_base` / `fly_frame_position_source` / `fly_trace_covers_frames`，
+  区分计划（`*_plan`、`fly_planned_frames`）、实测（`*_measured`、`fly_actual_frames`）
+  与插值（`trace_interp`）；轨迹不可用时仍写空组并保留原因。
+- 收尾核对 `data/x/y/frame_id/frame_time_s` 长度，写 `scan_status`
+  （`in_progress`/`completed`/`aborted`）、`scan_error`、`frame_count`、
+  `frame_count_expected`、`length_check`、`scan_finished_utc`、`scan_duration_s`。
+- 向旧文件追加时自动补 `/frame_id`、`/frame_time_s`，旧帧时刻填 NaN（未知）。
+
+### 存储
+
+- 新增“同时保存逐帧 TIFF”开关（默认开，保持旧行为）：关掉后逐帧 TIFF 不再产生，
+  暗场 TIFF 与手动单帧的扣暗前 TIFF 仍保存。
+- `/data` 仍为 uint16、按帧分块、gzip + shuffle 无损压缩；手动单帧也改为无损压缩。
+
+### 验证与文档
+
+- 新增离线夹具 `tests/sim/`（假相机 + 假位移台），用真实采集代码路径跑逐点、飞扫、
+  手动单帧、中断、轨迹缺失/可用、旧文件追加共 8 个场景；`tests/verify_samples.py`
+  执行 140 项断言全部通过。样例在 `samples/`，结果见
+  [docs/VERIFICATION_2026-11-29.md](docs/VERIFICATION_2026-11-29.md)。
+- 新增 `docs/H5_FIELDS_ACQUISITION.md`（字段清单与兼容性说明），
+  `app/README.md` 补充新字段与开关说明。
+
+## v1.2.0
+
+### 相机
+
+- **Andor 默认 16-bit 读出**：Zyla 的位深由增益档 `SimplePreAmpGainControl` 决定，
+  以前只设 `PixelEncoding=Mono16` 时 ADC 仍是 12 bit（`BitDepth` 回读 12、饱和值 4095）。
+  现在打开相机即选 `16-bit (low noise & high well capacity)`，切「全局/卷帘」后也会重新选回；
+  没有 16-bit 档的机型打印提示后按实际位深运行。饱和值随之变为 65535。
+- **回读相机型号**：`CameraModel` / `CameraName` / `CameraFamily` / `FirmwareVersion`
+  作为 `AndorCamera.camera_model` 等属性，初始化日志与“相机就绪”日志都会显示型号；
+  `info()` 汇总型号、SN、传感器、像元、位深、快门、固件、读出档。
+- **像元按型号自动获取**：新增 `app/pixel_size_table.py` 与 `app/pixel_sizes.json`。
+  Andor 用 `CameraModel`、PCO 先用传感器尺寸再用 `description.type` 查表；查不到时界面
+  弹窗询问一次，写回 json 后下次自动匹配。未知型号不再静默按 6.5 / 2.5 µm 计算。
+  文件可用 `ACQ_PIXEL_SIZE_FILE` 指定；损坏或不可写时回退到内置表 / `%LOCALAPPDATA%`。
+
+### 位移台 / 配置
+
+- 界面默认轴组改为 `Group1` / `Group2`（原来 `Group3` / `Group4`），`main.py` 兜底同步；
+  `motion_controller` 的 `__main__` 示例也改成 Group1/2。
+- XPS 连接参数改为读环境变量：`XPS_IP`（默认 Newport 出厂 `192.168.0.254`）、
+  `XPS_USER` / `XPS_PASSWORD`；异步连接复用同一账号，不再写死 Administrator。
+- “末就绪轴不自动 home”的行为保留；相关注释去掉机型专属说法。
+
+### 部署脚本
+
+- `deploy/install_env.ps1`：原版把 `numpy 2.4.6`、`pyqt 6.12.0` 等交给 conda 解析，
+  实际解不出环境（conda 的 `pyqt` 是 PyQt5，且这批固定版本只在 pip 上齐全）。
+  改为 **conda 只装 `python=3.11.18` + `pip`，其余依赖走 pip**；固定版本失败自动去掉
+  版本号重试；`vendor` 离线 pco wheel 缺席时改从 PyPI 装 `pco==2.6.0`。
+- `deploy/start.bat`：原版 `where conda` 后直接 `conda activate`，且退路只找 `miniconda3`；
+  改为用 `conda env list` / `conda info --base` 定位环境并用环境内 `python.exe` 启动。
+- `deploy/smoke_test.py`：`--hardware` 原来连接 PCO + `Group3/Group4`，改为**只读**检查
+  XPS 轴组状态（不初始化、不移动）并抓一帧 Andor 图像；轴组可用 `ACQ_AXIS_X/Y` 覆盖。
+
+### 文档
+
+- `app/README.md`：补全 H5 根属性（含 `fly_pixel_size_um`、`stage_accel_mm_s2`、
+  ROI 几何四项）与 `/position_trace` 全部数据集/属性；新增“像元大小”一节；
+  修正 Andor 读出、XPS 默认 IP 等描述。
+- 新增根 `README.md`、`docs/`（部署、硬件、排障、部署记录模板）、`tests/`。
+
+## v1.1
+
+- XPS 轴组选择（Group1–Group4 任选两个作为 X/Y，一次扫描只用这两个）
+- 软硬结合 ROI：硬件按相机步长裁剪，残余偏移/尺寸由软件补齐，Offset/Size 按 1 px 生效
+- 相机/位移台“断开”与重连：换轴组、相机断电、换相机均无需重启程序
+- PCO 像元按传感器自动识别（panda 4.2 2048²→6.5 µm；panda 26 5120²→2.5 µm）
+- 连接未就绪的 XPS 轴组时不再自动 home，避免缺润滑轴长距离运动
+- 部署脚本修复：PowerShell 5.1 编码/stderr 误判、Anaconda ToS、requests 依赖
+- 高频位置轨迹 `/position_trace`（XPS Gathering，约 2 kHz）
+- PCO 硬件时间戳（timestamp bcd，不烧录叠加）
+- H5 gzip4 + shuffle，`/data`、`/x`、`/y`、`/position_trace`，以及 ROI 几何属性
+
+## v1.0
+
+- 首版：点扫 / 飞扫、暗场、TIF 与 HDF5 落盘、PCO 与 Newport XPS 支持

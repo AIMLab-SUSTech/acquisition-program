@@ -1,0 +1,56 @@
+{
+  "source": "samples\\append_explicit\\scandata.h5",
+  "out_dir": "samples\\append_explicit\\recovered",
+  "source_total_frames": 9,
+  "boundaries": [
+    0,
+    5,
+    9
+  ],
+  "applied": true,
+  "overwrite": false,
+  "sessions": [
+    {
+      "index": 1,
+      "start": 0,
+      "end": 5,
+      "frames": 5,
+      "file": "samples\\append_explicit\\recovered\\scandata_session1.h5",
+      "trace": {
+        "copied": false,
+        "samples": 0,
+        "reason": "source has no position_trace"
+      },
+      "source_sessions": [
+        {
+          "source": "session_000",
+          "start": 0,
+          "end": 5
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "start": 5,
+      "end": 9,
+      "frames": 4,
+      "file": "samples\\append_explicit\\recovered\\scandata_session2.h5",
+      "trace": {
+        "copied": false,
+        "samples": 0,
+        "reason": "source has no position_trace"
+      },
+      "source_sessions": [
+        {
+          "source": "session_001",
+          "start": 0,
+          "end": 4
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "按确认边界拆分；源文件未修改。",
+    "frame_id 与轨迹 frame_idx 保留源文件全局编号，frame_id_offset 给出起点。"
+  ]
+}

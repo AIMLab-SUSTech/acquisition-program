@@ -1,119 +1,119 @@
-图像采集程序
+# 采集程序（Acquisition App）
 
-H5 图像数据统一使用无符号 16 位（`uint16`）保存。8 位和 12 位数据仅转换
-存储类型，不移位、不缩放：原值 255、4095 保存后仍为 255、4095。
-采集帧和暗场图的 TIF 按采集位深选择最小存储类型：8 位使用 `uint8`，
-12 位使用 `uint16`（当前 TIF 写入方式不支持打包 12 位），16 位使用 `uint16`。
-TIF 同样保留像素原值。扣暗场流程仍按原有逻辑执行。
+面向光机扫描的桌面采集程序：相机取图 + 位移台扫描 + HDF5 落盘，Windows / PyQt6。
 
-## 环境配置
+> **内部项目，未开源**：本仓库未附许可证，未经许可请勿对外分发。
 
-在项目根目录打开 PowerShell，使用 `project_environment.yaml` 创建环境：
+## 功能
 
-```powershell
-conda env create -f project_environment.yaml
-conda activate acquisition_env
-python main.py
-```
+- **相机**：Andor Zyla（SDK3，默认 16-bit）、PCO panda（`pco` 2.6）、海康（可选）；
+  打开后按型号自动匹配像元大小（未知型号弹窗询问一次并记住）
+- **位移台**：Newport XPS（网口，可任选两个轴组作 X/Y）、CONEX-CC 串口台、AMI
+- **扫描**：矩形 / 圆形 / 螺旋点扫；飞扫（连续匀速 + 每帧位置插值）
+- **数据**：`scandata.h5`（uint16 帧、逐帧坐标与帧号、采集参数 attrs、飞扫
+  `/position_trace`），可选逐帧 TIFF
+- **数据语义（v1.3.0+）**：单位/来源显式声明、`processing_state` 按实际分支标记、
+  `/frame_id` + `/frame_time_s`、飞扫轨迹可用性与帧对应、收尾长度核对与
+  `completed/aborted` 标记；布局不变，旧读取端不受影响
+- **写盘保护（v1.4.0）**：覆写改为改名备份、新建会话独占创建、追加前校验
+  ROI/类型/轨迹冲突；`/sessions` 记录每段会话区间、暗场/TIFF/轨迹与状态，
+  写盘失败或节点缺失按实际成功帧数标 `write_failed`/`aborted`
+- **其它**：软硬结合 ROI（1 px 精度）、暗场扣除、相机/位移台断开重连、参数从 H5 回填
 
-已有 `acquisition_env` 时更新依赖：
+## 环境要求
 
-```powershell
-conda env update -n acquisition_env -f project_environment.yaml
-```
+| 项 | 要求 |
+|---|---|
+| 系统 | Windows 10/11 64 位 |
+| Python | 3.11（本仓库固定 3.11.18，装在 conda 环境 `acquisition_env`） |
+| 依赖 | numpy 2.4.6、h5py 3.16.0、scipy 1.17.1、matplotlib 3.11.2、pillow 13.0.0、PyQt6 6.12.0、pylablib 1.4.5、newportxps 2026.1.1、pythonnet 3.2.1、requests 2.34.2、pco 2.6.0 |
+| 厂商驱动 | Andor SDK3（`atcore.dll`）、PCO 相机驱动、海康 MVS（按实际设备） |
 
-环境使用 Python 3.11，包含界面、H5/TIF 保存、PCO、IDS、Thorlabs 和 Newport
-所需的 Python 依赖，其中 PCO 保持 `pco==2.6.0`，Newport CONEX-CC 使用
-`pythonnet`。厂商原生 SDK、相机驱动及 CONEX-CC 软件仍需单独安装。
-Photometrics、Basler 和 QHY 独立示例的可选依赖见环境文件中的注释。
-
-使用ids时，需要把环境中的pylablib中的uc480.py替换掉。
-
-在初始化Newportxps()对象时，如出现SFTP报错的情况，按照提示使用ssh-keyscan (IP of motion controller) >> ~/.ssh/known_hosts 更新公钥。
-注意在Windows系统上使用此命令获取的konwn_hosts文件的编码方式可能为UTF-16，需要转换为UTF-8，否则仍会报错。
-
-## PM 相机
-启动前必须把曝光调整到大于10ms，不然无法读图
-
-## Newport 串口位移台（CONEX-CC）
-
-在“位移台”中选择 `newports`（`NewPort` 为网口 XPS 控制器）。串口号与
-`NewPort` 的 IP 一样在程序中配置：修改 `main.py` 的 `DeviceLoader.run()`
-中 `case "newports"` 下的 `port_x="COM3"`、`port_y="COM4"`，以设备管理器
-为准。窗口不提供串口编辑框。
-需要安装 Newport CONEX-CC 软件；环境文件已包含
-[`pythonnet`](https://pypi.org/project/pythonnet/) 依赖。
-
-点击“连接”后，再点击“初始化（寻零/使能）”。未建立参考点的轴会执行寻零，
-禁用的轴会被使能，已就绪的轴保持当前位置。初始化在后台依次处理 X/Y 轴，
-每轴最多等待 60 秒；双轴就绪后才允许移动或扫描。失败原因显示在日志中，
-排除问题后可再次点击初始化。寻零超时会尝试停止该轴。
-
-“归零”返回初始化完成时记录的位置；初始化不会修改现有坐标偏移
-`init_pos=(-13.0, -13.0)`，因此参考点处的逻辑坐标通常显示为 -13 mm。
-
-模拟测试（无需连接硬件）：
+## 快速开始
 
 ```powershell
-python -m unittest discover -s tests -p "test_newport_initialization.py" -v
+cd deploy
+Set-ExecutionPolicy -Scope Process Bypass -Force
+.\install_env.ps1 -AcceptTos     # 建 conda 环境 + 装依赖
+python smoke_test.py             # 无硬件自检，必须 SMOKE TEST PASS
+.\start.bat                      # 启动程序（或双击）
 ```
 
-命令及状态处理依据 Newport 官方
-[控制器手册](https://www.newport.com/mam/celum/celum_assets/resources/CONEX-CC_-_Controller_Documentation.pdf)
-和[命令接口手册](https://www.newport.com/medias/sys_master/resources/hb8/h1c/9954226831390/CONEX-CC%20-%20Command%20Interface%20Manual/CONEX-CC-Command-Interface-Manual.pdf)。
-
-## PCO 相机
-
-PCO 使用官方 `pco` 库，独立集成文件为 `hardware/PCO/pco_camera.py`。
-在界面选择 PCO 即可；原有 `from camera import PCOCamera` 仍然可用。
-
-### 安装
-
-使用项目配置的 Python 3.11 环境，安装相机对应的 PCO 驱动，再执行：
+接好硬件后可选：
 
 ```powershell
-python -m pip install pco==2.6.0
+python smoke_test.py --hardware  # 只读检查：XPS 轴组状态 + 抓一帧相机图像
 ```
 
-`pco 2.6.0` 要求 Python >=3.8 且 <3.13；不要在 Python 3.13 环境安装。
-启动程序前关闭占用相机的 Camware。PCO 接入不再依赖 pylablib 的 SC2 DLL
-搜索路径或 `PCO_SC2_DLL`；其他使用 pylablib 的相机不受影响。
+## 目录
 
-### 独立采集
-
-在项目根目录运行下面的 Python 代码：
-
-```python
-from hardware.PCO import PCOCamera
-
-with PCOCamera(frame_timeout_s=5.0, buffer_count=8) as cam:
-    cam.set_ex_time(0.01)  # 秒，即 10 ms
-    cam.start_acquisition()
-    image = cam.read_newest_image()
-    print(image.shape, image.dtype, cam.get_bit_depth())
-    print(cam.last_metadata)
+```
+app/                 采集程序（工作目录）
+  main.py            入口（GUI + 扫描流程）
+  UI.py              界面布局
+  camera.py          相机基类
+  motion_controller.py  Newport XPS / CONEX-CC 等位移台适配
+  Scanner.py         点扫路径
+  position_trace.py  飞扫高频位置轨迹
+  pixel_size_table.py / pixel_sizes.json   按型号查像元
+  hardware/          PCO / Andor / 海康 / CONEX-CC 驱动
+  tools/             位置轨迹分析出图
+  README.md          程序功能、参数、H5 字段说明（详细手册）
+deploy/              一键装环境、启动、自检
+docs/                部署、硬件、排障、部署记录模板
+tests/               纯 Python 单元测试（不需硬件）
 ```
 
-多相机时可以指定 `serial_number=相机序列号` 和 `interface="USB 3.0"`。
-连续预览使用环形缓冲（至少 4 帧），输出独立的二维 Mono16 数组；
-`get_bit_depth()` 返回传感器位深。每次读取等待未读的新帧，超时或 SDK 错误
-会传到界面日志，不再静默返回 `None`。默认等待上限为 5 秒，长曝光时自动延长
-至相机帧周期加 2 秒。修改曝光会重建正在使用的缓冲，排除旧曝光图像。
+## 配置
 
-扫描流程自动切换到软件触发，每个位移点到位后触发一次；独立使用时依次调用
-`set_trigger_mode("software")`、`start_acquisition()`、`trigger()`、
-`read_newest_image()`。`flush_image_queue()` 跳过已完成的旧帧；连续模式下已开始
-曝光的帧仍可能在清空后到达，因此按点扫描应使用软件触发。
+| 环境变量 | 作用 | 默认 |
+|---|---|---|
+| `XPS_IP` | XPS 控制器地址 | `192.168.0.254`（Newport 出厂值） |
+| `XPS_USER` / `XPS_PASSWORD` | XPS 登录账号 | `Administrator` / `Administrator` |
+| `ACQ_AXIS_X` / `ACQ_AXIS_Y` | `smoke_test --hardware` 检查的轴组 | `Group1` / `Group2` |
+| `PCO_PIXEL_SIZE_UM` | 覆盖 PCO 像元推断 | 未设置 |
+| `ANDOR_SDK3_DIR` | Andor SDK3 目录 | 自动查找 `C:\Program Files\Andor SDK3` 等 |
+| `ACQ_PIXEL_SIZE_FILE` | 像元表文件位置 | `app/pixel_sizes.json` |
+| `MVS_ROOT` | 海康 MVS 安装目录 | 未设置 |
 
-### 验证与排查
+设置后需重开终端 / 程序。
+
+## 数据格式
+
+`<保存目录>\<扫描名>\scandata.h5`：`/data`(N,H,W uint16)、`/x`、`/y`、`/frame_id`、
+`/frame_time_s`，根属性记录采集参数与语义（单位、来源、处理状态、写盘状态），
+飞扫另有 `/position_trace` 组。
+
+字段清单：[docs/H5_FIELDS_ACQUISITION.md](docs/H5_FIELDS_ACQUISITION.md)；
+实现细节见 [app/README.md](app/README.md)。
+
+## 测试
 
 ```powershell
-python -m unittest discover -s tests -p "test_pco_camera.py" -v
+python -m unittest discover -s tests -v   # 纯 Python，不需要相机/位移台
+python deploy\smoke_test.py               # 依赖 + 离屏 GUI 自检
+
+# 离线夹具：用假相机/假位移台跑真实采集流程，生成样例并逐项断言
+python tests\sim\run_scenarios.py         # → samples/（44 个场景 + 拆分演示）
+python tests\verify_samples.py            # 203 项字段/写盘/会话/读出模式断言
 ```
 
-这些测试使用模拟 SDK，验证新帧等待、清空缓冲、曝光切换、软件触发和资源释放。
-实机还需验证连续预览、修改曝光、短扫描及关闭后重连。若报错，保留完整错误码；
-先在 Camware 确认相机能够取图，再关闭 Camware 重试程序。
+## 文档
 
-接口依据：[官方 pco 包](https://pypi.org/project/pco/2.6.0/)、
-[pco.python 手册](https://filehub.excelitas.com/api/public/dl/MMIlwdGz/PCO_MA_PCOPYTHON.pdf)。
+- [app/README.md](app/README.md)：技术手册（功能、参数、H5 字段、各相机/位移台细节）
+- [docs/H5_FIELDS_ACQUISITION.md](docs/H5_FIELDS_ACQUISITION.md)：采集端 H5 字段清单与兼容性
+- [docs/VERIFICATION_2026-12-01_v145.md](docs/VERIFICATION_2026-12-01_v145.md)：v1.4.5 预检身份一致性验证
+- [docs/INCIDENT_2026-12-02_nan_and_poweroff.md](docs/INCIDENT_2026-12-02_nan_and_poweroff.md)：飞扫 NaN 与相机断电退出记录
+- [docs/ANDOR_READOUT_2026-12-02.md](docs/ANDOR_READOUT_2026-12-02.md)：560 MHz 模式与实测最低曝光/帧周期
+- [docs/XPS_GROUP6_TEST_2026-12-03.md](docs/XPS_GROUP6_TEST_2026-12-03.md)：Group6 高速台驱动/速度/轨迹实测
+- [docs/VERIFICATION_2026-12-01.md](docs/VERIFICATION_2026-12-01.md)：v1.4.0 写盘保护/会话/拆分验证
+- [docs/VERIFICATION_2026-11-29.md](docs/VERIFICATION_2026-11-29.md)：v1.3.0 字段语义验证
+- [docs/BUGFIX_2026-11-30_overwrite.md](docs/BUGFIX_2026-11-30_overwrite.md)：覆写变追加的缺陷分析
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)：从零部署到验收
+- [docs/HARDWARE.md](docs/HARDWARE.md)：支持的硬件与驱动要求
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)：常见故障
+- [docs/DEPLOYMENT_RECORD_TEMPLATE.md](docs/DEPLOYMENT_RECORD_TEMPLATE.md)：现场部署记录模板
+
+## 版本
+
+当前版本见 [VERSION](VERSION)，变更见 [CHANGELOG.md](CHANGELOG.md)。

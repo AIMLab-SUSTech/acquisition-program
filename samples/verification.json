@@ -1,0 +1,5546 @@
+{
+  "point_dark_on_tiff_on": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\point_dark_on_tiff_on\\scandata.h5",
+    "points": 0,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            4,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            4
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:07:51+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 4,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=4,x=4,y=4,frame_id=4,frame_time_s=4",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.12103030100115575,
+        "scan_finished_utc": "2026-12-03T03:07:51+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:51+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 4,
+        "tiff_frames_enabled": true,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:51",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "readout_rate_switch": {
+    "rates": [
+      "560 MHz - fastest readout",
+      "200 MHz - lowest noise"
+    ],
+    "mode560": "560 MHz - fastest readout",
+    "depth560": 16,
+    "mode200": "200 MHz - lowest noise",
+    "depth200": 16,
+    "h5_mode": "200 MHz - lowest noise",
+    "h5_rate": "280 MHz"
+  },
+  "point_reuse_dark_tiff_off": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\point_reuse_dark_tiff_off\\scandata.h5",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            4,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            4
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "reused_session",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 4,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=4,x=4,y=4,frame_id=4,frame_time_s=4",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.11479330099245999,
+        "scan_finished_utc": "2026-12-03T03:07:51+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:51+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 0,
+        "tiff_frames_enabled": false,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:51",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "point_aborted": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\point_aborted\\scandata.h5",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            2,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            2
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:07:51+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 2,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=2,x=2,y=2,frame_id=2,frame_time_s=2",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.1658228159940336,
+        "scan_error": "扫描已停止",
+        "scan_finished_utc": "2026-12-03T03:07:52+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:51+00:00",
+        "scan_status": "aborted",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 2,
+        "tiff_frames_enabled": true,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:52",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "fly_trace_missing": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\fly_trace_missing\\scandata.h5",
+    "planned_frames": 12,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            10,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            10
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            10
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            10
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            10
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "飞行扫描",
+        "acquisition_id": [
+          1.0
+        ],
+        "acquisition_mode": "fly_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "clock_offset_s": NaN,
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "reused_session",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          2.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_actual_frames": 10,
+        "fly_axis": "X",
+        "fly_blur_px": [
+          0.769
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          2.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_frame_period_ms_plan": 40.0,
+        "fly_frame_position_source": "unavailable",
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          12.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.1,
+          0.1
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_spacing_mm_plan": 0.1,
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "fly_trace_available": 0,
+        "fly_trace_covers_frames": 0,
+        "fly_trace_exposure_window": "",
+        "fly_trace_frame_base": 0,
+        "fly_trace_rate_hz": 0.0,
+        "fly_trace_reason": "simulated: XPS gathering unavailable",
+        "fly_trace_samples": 0,
+        "fly_trace_source": "none",
+        "fly_trace_time_base": "none",
+        "fly_trace_window_stats_note": "",
+        "frame_count": 10,
+        "frame_count_expected": 12,
+        "frame_id_source": "generated_sequential",
+        "frame_pos_source": "unavailable",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_src": "none",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=10,x=10,y=10,frame_id=10,frame_time_s=10",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "raw_pos_median_um": NaN,
+        "raw_pos_p95_um": NaN,
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.21458787498704623,
+        "scan_finished_utc": "2026-12-03T03:07:52+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:52+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 10,
+        "tiff_frames_enabled": true,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:52",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0,
+        "x0_stage_mm": 10.0,
+        "y0_stage_mm": 20.0
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "L_um": [
+              0
+            ],
+            "end_frame": [
+              0
+            ],
+            "exposure": [
+              0
+            ],
+            "frame_exposure_s": [
+              10
+            ],
+            "frame_idx": [
+              0
+            ],
+            "frame_time_s": [
+              10
+            ],
+            "raw_dev_um": [
+              0
+            ],
+            "raw_x_mm": [
+              0
+            ],
+            "raw_y_mm": [
+              0
+            ],
+            "stage_x_mm": [
+              10
+            ],
+            "stage_y_mm": [
+              10
+            ],
+            "t_detect_s": [
+              10
+            ],
+            "t_s": [
+              0
+            ],
+            "x_cmd_mm": [
+              0
+            ],
+            "x_mm": [
+              0
+            ],
+            "y_cmd_mm": [
+              0
+            ],
+            "y_mm": [
+              0
+            ]
+          },
+          "attrs": {
+            "available": false,
+            "frame_count_written": 10,
+            "frame_index_base": 0,
+            "frame_index_scope": "file",
+            "frame_pos_source": "unavailable",
+            "frame_time_src": "none",
+            "n_samples": 0,
+            "rate_hz": 0.0,
+            "reason": "simulated: XPS gathering unavailable",
+            "source": "none",
+            "truncated": false
+          }
+        },
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "fly_trace_available": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\fly_trace_available\\scandata.h5",
+    "planned_frames": 12,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            6,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            6
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "飞行扫描",
+        "acquisition_id": [
+          1.0
+        ],
+        "acquisition_mode": "fly_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "clock_offset_s": 0.0,
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "reused_session",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          2.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_actual_frames": 6,
+        "fly_axis": "X",
+        "fly_blur_px": [
+          0.769
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          2.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_frame_period_ms_plan": 40.0,
+        "fly_frame_position_source": "trace_interp",
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          12.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.1,
+          0.1
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_spacing_mm_plan": 0.1,
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "fly_trace_available": 1,
+        "fly_trace_covers_frames": 1,
+        "fly_trace_exposure_window": "window = [frame_time - exposure, frame_time]",
+        "fly_trace_frame_base": 0,
+        "fly_trace_frame_max_idx": 5,
+        "fly_trace_rate_hz": 2000.0,
+        "fly_trace_reason": "",
+        "fly_trace_samples": 50,
+        "fly_trace_source": "xps_gathering",
+        "fly_trace_time_base": "sdk_metadata",
+        "fly_trace_window_stats_note": "",
+        "frame_count": 6,
+        "frame_count_expected": 12,
+        "frame_id_source": "generated_sequential",
+        "frame_period_median_measured_ms": 40.0,
+        "frame_pos_source": "trace_interp",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_src": "sdk_metadata",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=6,x=6,y=6,frame_id=6,frame_time_s=6",
+        "median_window_L_um": 12.5,
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "raw_pos_median_um": 0.5,
+        "raw_pos_p95_um": 1.2,
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.22002615800010972,
+        "scan_finished_utc": "2026-12-03T03:07:52+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:52+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "spacing_cruise_measured_mm": 0.1,
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 0,
+        "tiff_frames_enabled": false,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:52",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0,
+        "x0_stage_mm": 10.0,
+        "y0_stage_mm": 20.0
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "L_um": [
+              50
+            ],
+            "end_frame": [
+              50
+            ],
+            "exposure": [
+              50
+            ],
+            "frame_exposure_s": [
+              6
+            ],
+            "frame_idx": [
+              50
+            ],
+            "frame_time_s": [
+              6
+            ],
+            "raw_dev_um": [
+              50
+            ],
+            "raw_x_mm": [
+              50
+            ],
+            "raw_y_mm": [
+              50
+            ],
+            "stage_x_mm": [
+              6
+            ],
+            "stage_y_mm": [
+              6
+            ],
+            "t_detect_s": [
+              6
+            ],
+            "t_s": [
+              50
+            ],
+            "x_cmd_mm": [
+              50
+            ],
+            "x_mm": [
+              50
+            ],
+            "y_cmd_mm": [
+              50
+            ],
+            "y_mm": [
+              50
+            ]
+          },
+          "attrs": {
+            "L_definition": "slope_fit_times_exposure",
+            "available": true,
+            "camera_ttl": false,
+            "clock_offset_s": 0.0,
+            "controller": "NewportXPS",
+            "divisor": 5,
+            "firmware": "SIM",
+            "fly_axis": 0,
+            "frame_count_written": 6,
+            "frame_index_base": 0,
+            "frame_index_scope": "file",
+            "frame_period_median_s": 0.04,
+            "frame_pos_source": "trace_interp",
+            "frame_time_src": "sdk_metadata",
+            "median_window_L_all_um": 13.0,
+            "median_window_L_cruise_um": 12.5,
+            "median_window_L_um": 12.5,
+            "median_window_spacing_mm": 0.1,
+            "median_window_speed_mm_s": 2.5,
+            "n_samples": 50,
+            "pixel_size_mm": 0.0065,
+            "rate_hz": 2000.0,
+            "raw_pos_median_um": 0.5,
+            "raw_pos_p95_um": 1.2,
+            "source": "xps_gathering",
+            "spacing_all_measured_mm": 0.1,
+            "spacing_cruise_measured_mm": 0.1,
+            "t0_epoch": 1796267272.8006082,
+            "timestamp_ref": "simulated",
+            "truncated": false,
+            "window_note": "window = [frame_time - exposure, frame_time]",
+            "window_source": "host_clock"
+          }
+        },
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "manual_cmi_dark": {
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\manual_cmi_dark\\scandata.h5",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            32,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "manual_single_frame",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T11:07:53",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_call",
+        "dark_tiff_path": "raw_data\\scandata_dark.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 1,
+        "frame_count_expected": 1,
+        "frame_id": 0,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 0,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_columns": "x,y",
+        "position_coordinate_frame": "not_applicable_single_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "sampling": "1x1",
+        "scan_finished_utc": "2026-12-03T11:07:53",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "tiff_image_path": "raw_data\\scandata.tif",
+        "tiff_image_state": "raw",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:53",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm"
+      },
+      "groups": {}
+    }
+  },
+  "manual_cmi_no_dark": {
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\manual_cmi_no_dark\\scandata.h5",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            32,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "manual_single_frame",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_source": "none",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 1,
+        "frame_count_expected": 1,
+        "frame_id": 0,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_unit": "s",
+        "has_dark": false,
+        "intensity_axes": "y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 0,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_columns": "x,y",
+        "position_coordinate_frame": "not_applicable_single_frame",
+        "position_unit": "mm",
+        "processing_state": "raw",
+        "processing_state_source": "capture_branch",
+        "sampling": "1x1",
+        "scan_finished_utc": "2026-12-03T11:07:53",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "tiff_image_path": "raw_data\\scandata.tif",
+        "tiff_image_state": "raw",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:53",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm"
+      },
+      "groups": {}
+    }
+  },
+  "legacy_append": {
+    "write_ok": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\legacy_append\\scandata.h5",
+    "status": {
+      "status": "completed",
+      "frames": 2,
+      "error": ""
+    },
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            2,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            2
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "append_sessions": 1,
+        "appended_from_frame": 1,
+        "frame_count": 2,
+        "frame_time_source": "write_side",
+        "last_append_utc": "2026-12-03T03:07:53+00:00",
+        "length_check": "ok",
+        "length_detail": "data=2,x=2,y=2,frame_id=2,frame_time_s=2",
+        "missing_nodes": "none",
+        "repaired_prefix": false,
+        "scan_duration_s": 0.03829752400633879,
+        "scan_finished_utc": "2026-12-03T03:07:53+00:00",
+        "scan_status": "completed",
+        "tiff_frame_count": 0,
+        "timestamp": "2026-11-30T10:00:00",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 2,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "overwrite_cancel": {
+    "worker_started": false,
+    "frames_after": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "backup_locked": {
+    "worker_started": false,
+    "frames_after": 5,
+    "backup_dirs": [],
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "overwrite_ok": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\overwrite_ok\\scandata.h5",
+    "frames": 4,
+    "backup_exists": true,
+    "backup_frames": 5,
+    "sessions": [
+      {
+        "name": "session_000",
+        "start": 0,
+        "end": 4,
+        "frames": 4,
+        "status": "completed",
+        "mode": "point_scan",
+        "tiff_count": 4,
+        "trace_available": false,
+        "frame_time_source": "host_read"
+      }
+    ],
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            4,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            4
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:07:54+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 4,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=4,x=4,y=4,frame_id=4,frame_time_s=4",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_backup_path": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\overwrite_ok__backup_20261203_110754",
+        "scan_duration_s": 0.1128181219974067,
+        "scan_finished_utc": "2026-12-03T03:07:55+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:54+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 4,
+        "tiff_frames_enabled": true,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:55",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "append_explicit": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\append_explicit\\scandata.h5",
+    "frames": 9,
+    "sessions": [
+      {
+        "name": "session_000",
+        "start": 0,
+        "end": 5,
+        "frames": 5,
+        "status": "legacy_unknown",
+        "mode": "unknown",
+        "tiff_count": 0,
+        "trace_available": false,
+        "frame_time_source": "unknown"
+      },
+      {
+        "name": "session_001",
+        "start": 5,
+        "end": 9,
+        "frames": 4,
+        "status": "completed",
+        "mode": "point_scan",
+        "tiff_count": 4,
+        "trace_available": false,
+        "frame_time_source": "host_read"
+      }
+    ],
+    "points": 4,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            9,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            9
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            9
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            9
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            9
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "append_sessions": 1,
+        "appended_from_frame": 5,
+        "frame_count": 9,
+        "frame_time_source": "host_read",
+        "last_append_utc": "2026-12-03T03:07:55+00:00",
+        "length_check": "ok",
+        "length_detail": "data=9,x=9,y=9,frame_id=9,frame_time_s=9",
+        "missing_nodes": "none",
+        "repaired_prefix": false,
+        "scan_duration_s": 0.1300832970009651,
+        "scan_finished_utc": "2026-12-03T03:07:55+00:00",
+        "scan_status": "completed",
+        "tiff_frame_count": 4,
+        "timestamp": "2026-11-30T10:00:00",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 2,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "append_twice": {
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\append_twice\\scandata.h5",
+    "runs": [
+      {
+        "finished": true,
+        "frames": 9,
+        "points": 4
+      },
+      {
+        "finished": true,
+        "frames": 13,
+        "points": 4
+      }
+    ],
+    "frames": 13,
+    "sessions": [
+      {
+        "name": "session_000",
+        "start": 0,
+        "end": 5,
+        "frames": 5,
+        "status": "legacy_unknown",
+        "mode": "unknown",
+        "tiff_count": 0,
+        "trace_available": false,
+        "frame_time_source": "unknown"
+      },
+      {
+        "name": "session_001",
+        "start": 5,
+        "end": 9,
+        "frames": 4,
+        "status": "completed",
+        "mode": "point_scan",
+        "tiff_count": 4,
+        "trace_available": false,
+        "frame_time_source": "host_read"
+      },
+      {
+        "name": "session_002",
+        "start": 9,
+        "end": 13,
+        "frames": 4,
+        "status": "completed",
+        "mode": "point_scan",
+        "tiff_count": 4,
+        "trace_available": false,
+        "frame_time_source": "host_read"
+      }
+    ],
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            13,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            13
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            13
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            13
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            13
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "append_sessions": 2,
+        "appended_from_frame": 9,
+        "frame_count": 13,
+        "frame_time_source": "host_read",
+        "last_append_utc": "2026-12-03T03:07:56+00:00",
+        "length_check": "ok",
+        "length_detail": "data=13,x=13,y=13,frame_id=13,frame_time_s=13",
+        "missing_nodes": "none",
+        "repaired_prefix": false,
+        "scan_duration_s": 0.12026344001060352,
+        "scan_finished_utc": "2026-12-03T03:07:56+00:00",
+        "scan_status": "completed",
+        "tiff_frame_count": 4,
+        "timestamp": "2026-11-30T10:00:00",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 3,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "append_fly": {
+    "finished": true,
+    "h5": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\append_fly\\scandata.h5",
+    "frames": 14,
+    "sessions": [
+      {
+        "name": "session_000",
+        "start": 0,
+        "end": 5,
+        "frames": 5,
+        "status": "legacy_unknown",
+        "mode": "unknown",
+        "tiff_count": 0,
+        "trace_available": false,
+        "frame_time_source": "unknown"
+      },
+      {
+        "name": "session_001",
+        "start": 5,
+        "end": 14,
+        "frames": 9,
+        "status": "completed",
+        "mode": "fly_scan",
+        "tiff_count": 0,
+        "trace_available": true,
+        "frame_time_source": "host_read"
+      }
+    ],
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            14,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            14
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            14
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            14
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            14
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "append_sessions": 1,
+        "appended_from_frame": 5,
+        "clock_offset_s": 0.0,
+        "fly_actual_frames": 14,
+        "fly_frame_period_ms_plan": 40.0,
+        "fly_frame_position_source": "trace_interp",
+        "fly_spacing_mm_plan": 0.1,
+        "fly_trace_available": 1,
+        "fly_trace_covers_frames": 1,
+        "fly_trace_exposure_window": "window = [frame_time - exposure, frame_time]",
+        "fly_trace_frame_base": 5,
+        "fly_trace_frame_max_idx": 13,
+        "fly_trace_rate_hz": 2000.0,
+        "fly_trace_reason": "",
+        "fly_trace_samples": 50,
+        "fly_trace_source": "xps_gathering",
+        "fly_trace_time_base": "sdk_metadata",
+        "fly_trace_window_stats_note": "",
+        "frame_count": 14,
+        "frame_period_median_measured_ms": 40.0,
+        "frame_pos_source": "trace_interp",
+        "frame_time_source": "host_read",
+        "frame_time_src": "sdk_metadata",
+        "last_append_utc": "2026-12-03T03:07:56+00:00",
+        "length_check": "ok",
+        "length_detail": "data=14,x=14,y=14,frame_id=14,frame_time_s=14",
+        "median_window_L_um": 12.5,
+        "missing_nodes": "none",
+        "raw_pos_median_um": 0.5,
+        "raw_pos_p95_um": 1.2,
+        "repaired_prefix": false,
+        "scan_duration_s": 0.18070378199627157,
+        "scan_finished_utc": "2026-12-03T03:07:56+00:00",
+        "scan_status": "completed",
+        "spacing_cruise_measured_mm": 0.1,
+        "tiff_frame_count": 0,
+        "timestamp": "2026-11-30T10:00:00",
+        "write_failures": 0,
+        "x0_stage_mm": 10.0,
+        "y0_stage_mm": 20.0
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "L_um": [
+              50
+            ],
+            "end_frame": [
+              50
+            ],
+            "exposure": [
+              50
+            ],
+            "frame_exposure_s": [
+              14
+            ],
+            "frame_idx": [
+              50
+            ],
+            "frame_time_s": [
+              14
+            ],
+            "raw_dev_um": [
+              50
+            ],
+            "raw_x_mm": [
+              50
+            ],
+            "raw_y_mm": [
+              50
+            ],
+            "stage_x_mm": [
+              14
+            ],
+            "stage_y_mm": [
+              14
+            ],
+            "t_detect_s": [
+              14
+            ],
+            "t_s": [
+              50
+            ],
+            "x_cmd_mm": [
+              50
+            ],
+            "x_mm": [
+              50
+            ],
+            "y_cmd_mm": [
+              50
+            ],
+            "y_mm": [
+              50
+            ]
+          },
+          "attrs": {
+            "L_definition": "slope_fit_times_exposure",
+            "available": true,
+            "camera_ttl": false,
+            "clock_offset_s": 0.0,
+            "controller": "NewportXPS",
+            "divisor": 5,
+            "firmware": "SIM",
+            "fly_axis": 0,
+            "frame_count_written": 14,
+            "frame_index_base": 5,
+            "frame_index_scope": "file",
+            "frame_period_median_s": 0.04,
+            "frame_pos_source": "trace_interp",
+            "frame_time_src": "sdk_metadata",
+            "median_window_L_all_um": 13.0,
+            "median_window_L_cruise_um": 12.5,
+            "median_window_L_um": 12.5,
+            "median_window_spacing_mm": 0.1,
+            "median_window_speed_mm_s": 2.5,
+            "n_samples": 50,
+            "pixel_size_mm": 0.0065,
+            "rate_hz": 2000.0,
+            "raw_pos_median_um": 0.5,
+            "raw_pos_p95_um": 1.2,
+            "source": "xps_gathering",
+            "spacing_all_measured_mm": 0.1,
+            "spacing_cruise_measured_mm": 0.1,
+            "t0_epoch": 1796267276.516376,
+            "timestamp_ref": "simulated",
+            "truncated": false,
+            "window_note": "window = [frame_time - exposure, frame_time]",
+            "window_source": "host_clock"
+          }
+        },
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 2,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "append_fly_conflict": {
+    "worker_started": false,
+    "frames": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "frame_idx": [
+              10
+            ],
+            "t_s": [
+              10
+            ]
+          },
+          "attrs": {}
+        }
+      }
+    }
+  },
+  "append_roi_mismatch": {
+    "worker_started": false,
+    "frames": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "target_appears": {
+    "write_ok": false,
+    "status": {
+      "status": "write_failed",
+      "frames": 0,
+      "error": "目标文件已存在，新建模式拒绝追加：F:\\yunshu\\acquisition_app_v1.4.8\\samples\\target_appears\\scandata.h5"
+    },
+    "frames": 1,
+    "bytes_unchanged": true,
+    "old_status": "completed",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            1,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "write_failure": {
+    "finished": true,
+    "frames": 2,
+    "points": 4,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            2,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            2
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:07:58+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 2,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=2,x=2,y=2,frame_id=2,frame_time_s=2",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.1074535109946737,
+        "scan_error": "simulated disk full",
+        "scan_finished_utc": "2026-12-03T03:07:58+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:58+00:00",
+        "scan_status": "write_failed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 0,
+        "tiff_frames_enabled": false,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:58",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_error": "simulated disk full",
+        "write_failures": 2
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "missing_node": {
+    "finished": true,
+    "frames": 4,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            4,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_time_s": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:07:58+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 4,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "mismatch",
+        "length_detail": "data=4,x=4,y=4,frame_id=None,frame_time_s=4",
+        "missing_nodes": "frame_id",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": true,
+        "sampling": "1x1",
+        "scan_duration_s": 0.11979809000331443,
+        "scan_error": "关键节点缺失：frame_id",
+        "scan_finished_utc": "2026-12-03T03:07:58+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:58+00:00",
+        "scan_status": "aborted",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 0,
+        "tiff_frames_enabled": false,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:58",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "frame_time_delay": {
+    "finished": true,
+    "frames": 4,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            4,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            4
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:07:58+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 4,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=4,x=4,y=4,frame_id=4,frame_time_s=4",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 1.1748206300107995,
+        "scan_finished_utc": "2026-12-03T03:07:59+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:07:58+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 0,
+        "tiff_frames_enabled": false,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:07:59",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "append_manual_2d": {
+    "worker_started": false,
+    "data_ndim": 2,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            32,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        }
+      },
+      "attrs": {
+        "acquisition": "手动单帧"
+      },
+      "groups": {}
+    }
+  },
+  "tiff_locked": {
+    "finished": true,
+    "frames": 4,
+    "tiff_files": 4,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            4,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            4
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:08:00+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 4,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=4,x=4,y=4,frame_id=4,frame_time_s=4",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.12467402699985541,
+        "scan_finished_utc": "2026-12-03T03:08:01+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:08:00+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 4,
+        "tiff_frames_enabled": true,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:08:00",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "partial_rollback": {
+    "raised": true,
+    "lengths": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            1,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            1
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {},
+      "groups": {}
+    }
+  },
+  "finalize_repair": {
+    "status": {
+      "status": "write_failed",
+      "frames": 1,
+      "error": "simulated partial write"
+    },
+    "lengths": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "repaired": true,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            1,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            1
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            1
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "frame_count": 1,
+        "frame_time_source": "unknown",
+        "length_check": "ok",
+        "length_detail": "data=1,x=1,y=1,frame_id=1,frame_time_s=1",
+        "missing_nodes": "none",
+        "repaired_prefix": true,
+        "scan_duration_s": 0.008146756998030469,
+        "scan_error": "simulated partial write",
+        "scan_finished_utc": "2026-12-03T03:08:01+00:00",
+        "scan_status": "write_failed",
+        "tiff_frame_count": 0,
+        "write_error": "simulated partial write",
+        "write_failures": 1
+      },
+      "groups": {}
+    }
+  },
+  "append_roi_offset": {
+    "worker_started": false,
+    "frames": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "offset_x": [
+          18.0
+        ],
+        "offset_y": [
+          40.0
+        ],
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "append_mapping": {
+    "worker_started": false,
+    "frames": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "position_axis_mapping": "swap_xy=0,invert_x=1,invert_y=0",
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "append_processing_state": {
+    "worker_started": false,
+    "frames": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "has_dark": false,
+        "processing_state": "raw",
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "append_hw_roi": {
+    "worker_started": false,
+    "frames": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "hw_roi_offset": [
+          96,
+          40
+        ],
+        "hw_roi_size": [
+          96,
+          64
+        ],
+        "roi_steps": [
+          8,
+          2
+        ],
+        "scan_status": "completed",
+        "sw_crop_offset": [
+          0,
+          0
+        ],
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "append_object_cal": {
+    "worker_started": false,
+    "frames": 5,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "object_pixel_size_um": 2.76,
+        "scan_status": "completed",
+        "timestamp": "2026-11-30T10:00:00"
+      },
+      "groups": {}
+    }
+  },
+  "append_swapped": {
+    "prepared": true,
+    "write_ok": false,
+    "status": {
+      "status": "write_failed",
+      "frames": 0,
+      "error": "追加目标在校验后被替换或重建，拒绝写入"
+    },
+    "bytes_unchanged": true,
+    "old_status": "completed",
+    "marker": "replacement",
+    "frames": 6,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            6,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "replacement",
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "write_failure_middle": {
+    "finished": true,
+    "frames": 2,
+    "ids": [
+      0,
+      1
+    ],
+    "tiffs": [
+      "scan_000.tif",
+      "scan_001.tif"
+    ],
+    "status": "write_failed",
+    "tiff_frame_count": 2,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            2,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            2
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            2
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "逐点扫描",
+        "acquisition_id": [
+          0.0
+        ],
+        "acquisition_mode": "point_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "dark_captured_utc": "2026-12-03T03:08:06+00:00",
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "captured_this_scan",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          1.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_axis": "X",
+        "fly_blur_px": [
+          1.0
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          1.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          4.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.2,
+          0.2
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "frame_count": 2,
+        "frame_count_expected": 4,
+        "frame_id_source": "generated_sequential",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=2,x=2,y=2,frame_id=2,frame_time_s=2",
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.181073275001836,
+        "scan_error": "simulated middle frame failure",
+        "scan_finished_utc": "2026-12-03T03:08:06+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:08:06+00:00",
+        "scan_status": "write_failed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 2,
+        "tiff_frames_enabled": true,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:08:06",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_error": "simulated middle frame failure",
+        "write_failures": 2
+      },
+      "groups": {
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "split_trace_no_frame_idx": {
+    "trace": {
+      "copied": false,
+      "samples": 0,
+      "reason": "source trace lacks frame_idx (cannot assign frames)"
+    },
+    "available": "0",
+    "samples": "0",
+    "reason": "split: source trace lacks frame_idx (cannot assign frames)",
+    "has_group": false,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            4,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            4
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "fly_trace_available": 1,
+        "fly_trace_samples": 5
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "t_s": [
+              5
+            ]
+          },
+          "attrs": {
+            "available": true,
+            "n_samples": 5
+          }
+        }
+      }
+    }
+  },
+  "replace_after_first_new": {
+    "finished": true,
+    "frames": 5,
+    "marker": "replacement",
+    "status": "completed",
+    "sha_unchanged": true,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "replacement",
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "replace_after_first_append": {
+    "finished": true,
+    "frames": 6,
+    "marker": "replacement-append",
+    "status": "completed",
+    "sha_unchanged": true,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            6,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "replacement-append",
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "remove_after_first": {
+    "finished": true,
+    "path_exists": false,
+    "moved_frames": 1
+  },
+  "race_handle_replace_new": {
+    "finished": true,
+    "frames": 5,
+    "marker": "race-replacement",
+    "status": "completed",
+    "sha_unchanged": true,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "race-replacement",
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "race_precheck_swap": {
+    "finished": true,
+    "swapped": true,
+    "frames": 5,
+    "marker": "precheck-replacement",
+    "status": "completed",
+    "offset_x": 18.0,
+    "sha_unchanged": true,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            5,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            5
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "precheck-replacement",
+        "offset_x": [
+          18.0
+        ],
+        "offset_y": [
+          40.0
+        ],
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "race_handle_replace_append": {
+    "finished": true,
+    "frames": 6,
+    "marker": "race-replacement-append",
+    "status": "completed",
+    "sha_unchanged": true,
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            6,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "race-replacement-append",
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "race_trace_replace": {
+    "sha_unchanged": true,
+    "has_trace": false,
+    "marker": "trace-replacement",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            6,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "trace-replacement",
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "race_finalize_replace": {
+    "sha_unchanged": true,
+    "marker": "finalize-replacement",
+    "status": "completed",
+    "frames": 6,
+    "result_status": "write_failed",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            6,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "x": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            6
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "marker": "finalize-replacement",
+        "scan_status": "completed"
+      },
+      "groups": {}
+    }
+  },
+  "resplit_copy_trace": {
+    "finished": true,
+    "copy_ids": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "trace_idx": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "covers": 1,
+    "samples": 6,
+    "offset": 5,
+    "trace": {
+      "copied": true,
+      "samples": 6,
+      "unassigned": 0,
+      "frames_with_trace": 6,
+      "covered_all": true,
+      "segment_ids": 6,
+      "reason": ""
+    },
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            11,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            11
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            11
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            11
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            11
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "飞行扫描",
+        "acquisition_id": [
+          1.0
+        ],
+        "acquisition_mode": "fly_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "clock_offset_s": 0.0,
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "reused_session",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          2.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_actual_frames": 11,
+        "fly_axis": "X",
+        "fly_blur_px": [
+          0.769
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          2.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_frame_period_ms_plan": 40.0,
+        "fly_frame_position_source": "trace_interp",
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          12.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.1,
+          0.1
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_spacing_mm_plan": 0.1,
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "fly_trace_available": 1,
+        "fly_trace_covers_frames": 1,
+        "fly_trace_exposure_window": "window = [frame_time - exposure, frame_time]",
+        "fly_trace_frame_base": 0,
+        "fly_trace_frame_max_idx": 10,
+        "fly_trace_rate_hz": 2000.0,
+        "fly_trace_reason": "",
+        "fly_trace_samples": 50,
+        "fly_trace_source": "xps_gathering",
+        "fly_trace_time_base": "sdk_metadata",
+        "fly_trace_window_stats_note": "",
+        "frame_count": 11,
+        "frame_count_expected": 12,
+        "frame_id_source": "generated_sequential",
+        "frame_period_median_measured_ms": 40.0,
+        "frame_pos_source": "trace_interp",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_src": "sdk_metadata",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=11,x=11,y=11,frame_id=11,frame_time_s=11",
+        "median_window_L_um": 12.5,
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "raw_pos_median_um": 0.5,
+        "raw_pos_p95_um": 1.2,
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.22510831599356607,
+        "scan_finished_utc": "2026-12-03T03:08:09+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:08:09+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "spacing_cruise_measured_mm": 0.1,
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 0,
+        "tiff_frames_enabled": false,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:08:09",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0,
+        "x0_stage_mm": 10.0,
+        "y0_stage_mm": 20.0
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "L_um": [
+              50
+            ],
+            "end_frame": [
+              50
+            ],
+            "exposure": [
+              50
+            ],
+            "frame_exposure_s": [
+              11
+            ],
+            "frame_idx": [
+              50
+            ],
+            "frame_time_s": [
+              11
+            ],
+            "raw_dev_um": [
+              50
+            ],
+            "raw_x_mm": [
+              50
+            ],
+            "raw_y_mm": [
+              50
+            ],
+            "stage_x_mm": [
+              11
+            ],
+            "stage_y_mm": [
+              11
+            ],
+            "t_detect_s": [
+              11
+            ],
+            "t_s": [
+              50
+            ],
+            "x_cmd_mm": [
+              50
+            ],
+            "x_mm": [
+              50
+            ],
+            "y_cmd_mm": [
+              50
+            ],
+            "y_mm": [
+              50
+            ]
+          },
+          "attrs": {
+            "L_definition": "slope_fit_times_exposure",
+            "available": true,
+            "camera_ttl": false,
+            "clock_offset_s": 0.0,
+            "controller": "NewportXPS",
+            "divisor": 5,
+            "firmware": "SIM",
+            "fly_axis": 0,
+            "frame_count_written": 11,
+            "frame_index_base": 0,
+            "frame_index_scope": "file",
+            "frame_period_median_s": 0.04,
+            "frame_pos_source": "trace_interp",
+            "frame_time_src": "sdk_metadata",
+            "median_window_L_all_um": 13.0,
+            "median_window_L_cruise_um": 12.5,
+            "median_window_L_um": 12.5,
+            "median_window_spacing_mm": 0.1,
+            "median_window_speed_mm_s": 2.5,
+            "n_samples": 50,
+            "pixel_size_mm": 0.0065,
+            "rate_hz": 2000.0,
+            "raw_pos_median_um": 0.5,
+            "raw_pos_p95_um": 1.2,
+            "source": "xps_gathering",
+            "spacing_all_measured_mm": 0.1,
+            "spacing_cruise_measured_mm": 0.1,
+            "t0_epoch": 1796267289.4091947,
+            "timestamp_ref": "simulated",
+            "truncated": false,
+            "window_note": "window = [frame_time - exposure, frame_time]",
+            "window_source": "host_clock"
+          }
+        },
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "split_coverage_partial": {
+    "available": 1,
+    "covers": 0,
+    "frames_with_trace": 1,
+    "samples": 2,
+    "offset": 5,
+    "idx": [
+      5,
+      5
+    ],
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            10,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            10
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            10
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            10
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "fly_trace_available": 1,
+        "fly_trace_covers_frames": 1
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "frame_idx": [
+              2
+            ],
+            "t_s": [
+              2
+            ]
+          },
+          "attrs": {
+            "available": true
+          }
+        }
+      }
+    }
+  },
+  "split_fly": {
+    "finished": true,
+    "frames": 9,
+    "trace": {
+      "copied": true,
+      "samples": 9,
+      "unassigned": 0,
+      "frames_with_trace": 9,
+      "covered_all": true,
+      "segment_ids": 9,
+      "reason": ""
+    },
+    "second_run_error": "exists",
+    "fields": {
+      "datasets": {
+        "data": {
+          "shape": [
+            9,
+            64,
+            96
+          ],
+          "dtype": "uint16",
+          "chunks": [
+            1,
+            64,
+            96
+          ],
+          "compression": "gzip",
+          "shuffle": true
+        },
+        "frame_id": {
+          "shape": [
+            9
+          ],
+          "dtype": "int64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "frame_time_s": {
+          "shape": [
+            9
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": null,
+          "shuffle": false
+        },
+        "x": {
+          "shape": [
+            9
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        },
+        "y": {
+          "shape": [
+            9
+          ],
+          "dtype": "float64",
+          "chunks": [
+            1
+          ],
+          "compression": "gzip",
+          "shuffle": false
+        }
+      },
+      "attrs": {
+        "acquisition": "飞行扫描",
+        "acquisition_id": [
+          1.0
+        ],
+        "acquisition_mode": "fly_scan",
+        "bit_depth": [
+          16.0
+        ],
+        "camera": "FakeCamera",
+        "camera_pixel_size_source": "camera:型号表(SIM-CAM 160x120)",
+        "camera_pixel_size_um": 6.5,
+        "camera_readout_mode": "200 MHz - lowest noise",
+        "camera_readout_rate": "280 MHz",
+        "camera_serial": "SIM-0001",
+        "clock_offset_s": 0.0,
+        "dark_shape": [
+          64.0,
+          96.0
+        ],
+        "dark_source": "reused_session",
+        "dark_tiff_path": "raw_data\\dark_session001.tif",
+        "detector_size": [
+          96.0,
+          64.0
+        ],
+        "exposure_time": [
+          2.0
+        ],
+        "exposure_time_definition": "frame_time_s = host time when the frame was read out (end of that frame's exposure window)",
+        "exposure_time_unit": "ms",
+        "fly_actual_frames": 9,
+        "fly_axis": "X",
+        "fly_blur_px": [
+          0.769
+        ],
+        "fly_calc_pixel_size_source": "gui_fly_pixel_setting",
+        "fly_calc_pixel_size_um": 6.5,
+        "fly_exposure_ms": [
+          2.0
+        ],
+        "fly_frame_period_ms": [
+          40.0
+        ],
+        "fly_frame_period_ms_plan": 40.0,
+        "fly_frame_position_source": "trace_interp",
+        "fly_known": "已知速度 → 算曝光",
+        "fly_mode": "常规：速度+曝光 → 模糊",
+        "fly_pixel_size_um": [
+          6.5
+        ],
+        "fly_planned_frames": [
+          12.0
+        ],
+        "fly_position_source": "measured_stage_readout",
+        "fly_range": [
+          0.1,
+          0.1
+        ],
+        "fly_spacing_mm": [
+          0.1
+        ],
+        "fly_spacing_mm_plan": 0.1,
+        "fly_speed_mm_s": [
+          2.5
+        ],
+        "fly_step": [
+          0.1
+        ],
+        "fly_trace_available": 1,
+        "fly_trace_covers_frames": 1,
+        "fly_trace_exposure_window": "window = [frame_time - exposure, frame_time]",
+        "fly_trace_frame_base": 0,
+        "fly_trace_frame_max_idx": 8,
+        "fly_trace_rate_hz": 2000.0,
+        "fly_trace_reason": "",
+        "fly_trace_samples": 50,
+        "fly_trace_source": "xps_gathering",
+        "fly_trace_time_base": "sdk_metadata",
+        "fly_trace_window_stats_note": "",
+        "frame_count": 9,
+        "frame_count_expected": 12,
+        "frame_id_source": "generated_sequential",
+        "frame_period_median_measured_ms": 40.0,
+        "frame_pos_source": "trace_interp",
+        "frame_time_origin": "scan_start",
+        "frame_time_source": "host_read",
+        "frame_time_src": "sdk_metadata",
+        "frame_time_unit": "s",
+        "has_dark": true,
+        "intensity_axes": "frame,y,x",
+        "intensity_dtype": "uint16",
+        "intensity_leading_dim": 1,
+        "intensity_unit": "adu",
+        "legacy_pixel_size_note": "pixel_size/pixel_size_um keep the fly-scan calculation value",
+        "length_check": "ok",
+        "length_detail": "data=9,x=9,y=9,frame_id=9,frame_time_s=9",
+        "median_window_L_um": 12.5,
+        "missing_nodes": "none",
+        "offset_x": [
+          0.0
+        ],
+        "offset_y": [
+          0.0
+        ],
+        "pixel_size": [
+          0.0065
+        ],
+        "pixel_size_um": [
+          6.5
+        ],
+        "position_axis_mapping": "swap_xy=0,invert_x=0,invert_y=0",
+        "position_columns": "x,y",
+        "position_coordinate_frame": "logical_scan_xy",
+        "position_origin": "first_frame",
+        "position_unit": "mm",
+        "processing_state": "dark_subtracted_clipped",
+        "processing_state_source": "capture_branch",
+        "raw_pos_median_um": 0.5,
+        "raw_pos_p95_um": 1.2,
+        "repaired_prefix": false,
+        "sampling": "1x1",
+        "scan_duration_s": 0.20382679400790948,
+        "scan_finished_utc": "2026-12-03T03:08:10+00:00",
+        "scan_method": "矩形",
+        "scan_method_id": [
+          1.0
+        ],
+        "scan_range": [
+          0.2,
+          0.2
+        ],
+        "scan_started_utc": "2026-12-03T03:08:10+00:00",
+        "scan_status": "completed",
+        "scan_step": [
+          0.1
+        ],
+        "session_frame_start": 0,
+        "session_index": 0,
+        "session_mode": "new",
+        "software": "acquisition-program-new_GUI",
+        "software_version": "1.4.8",
+        "spacing_cruise_measured_mm": 0.1,
+        "stage_accel_mm_s2": [
+          7.5
+        ],
+        "stage_origin_x_mm": 10.0,
+        "stage_origin_y_mm": 20.0,
+        "tiff_frame_count": 0,
+        "tiff_frames_enabled": false,
+        "tiff_frames_state": "dark_subtracted_clipped",
+        "time_base": "host_monotonic",
+        "timestamp": "2026-12-03T11:08:10",
+        "wavelength": [
+          632.8
+        ],
+        "wavelength_unit": "nm",
+        "write_failures": 0,
+        "x0_stage_mm": 10.0,
+        "y0_stage_mm": 20.0
+      },
+      "groups": {
+        "position_trace": {
+          "datasets": {
+            "L_um": [
+              50
+            ],
+            "end_frame": [
+              50
+            ],
+            "exposure": [
+              50
+            ],
+            "frame_exposure_s": [
+              9
+            ],
+            "frame_idx": [
+              50
+            ],
+            "frame_time_s": [
+              9
+            ],
+            "raw_dev_um": [
+              50
+            ],
+            "raw_x_mm": [
+              50
+            ],
+            "raw_y_mm": [
+              50
+            ],
+            "stage_x_mm": [
+              9
+            ],
+            "stage_y_mm": [
+              9
+            ],
+            "t_detect_s": [
+              9
+            ],
+            "t_s": [
+              50
+            ],
+            "x_cmd_mm": [
+              50
+            ],
+            "x_mm": [
+              50
+            ],
+            "y_cmd_mm": [
+              50
+            ],
+            "y_mm": [
+              50
+            ]
+          },
+          "attrs": {
+            "L_definition": "slope_fit_times_exposure",
+            "available": true,
+            "camera_ttl": false,
+            "clock_offset_s": 0.0,
+            "controller": "NewportXPS",
+            "divisor": 5,
+            "firmware": "SIM",
+            "fly_axis": 0,
+            "frame_count_written": 9,
+            "frame_index_base": 0,
+            "frame_index_scope": "file",
+            "frame_period_median_s": 0.04,
+            "frame_pos_source": "trace_interp",
+            "frame_time_src": "sdk_metadata",
+            "median_window_L_all_um": 13.0,
+            "median_window_L_cruise_um": 12.5,
+            "median_window_L_um": 12.5,
+            "median_window_spacing_mm": 0.1,
+            "median_window_speed_mm_s": 2.5,
+            "n_samples": 50,
+            "pixel_size_mm": 0.0065,
+            "rate_hz": 2000.0,
+            "raw_pos_median_um": 0.5,
+            "raw_pos_p95_um": 1.2,
+            "source": "xps_gathering",
+            "spacing_all_measured_mm": 0.1,
+            "spacing_cruise_measured_mm": 0.1,
+            "t0_epoch": 1796267290.139576,
+            "timestamp_ref": "simulated",
+            "truncated": false,
+            "window_note": "window = [frame_time - exposure, frame_time]",
+            "window_source": "host_clock"
+          }
+        },
+        "sessions": {
+          "datasets": {},
+          "attrs": {
+            "count": 1,
+            "frame_index_scope": "file",
+            "layout_version": 1
+          }
+        }
+      }
+    }
+  },
+  "split_demo": {
+    "boundaries": [
+      0,
+      5,
+      9
+    ],
+    "sessions": [
+      {
+        "index": 1,
+        "start": 0,
+        "end": 5,
+        "frames": 5,
+        "file": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\append_explicit\\recovered\\scandata_session1.h5",
+        "trace": {
+          "copied": false,
+          "samples": 0,
+          "reason": "source has no position_trace"
+        },
+        "source_sessions": [
+          {
+            "source": "session_000",
+            "start": 0,
+            "end": 5
+          }
+        ]
+      },
+      {
+        "index": 2,
+        "start": 5,
+        "end": 9,
+        "frames": 4,
+        "file": "F:\\yunshu\\acquisition_app_v1.4.8\\samples\\append_explicit\\recovered\\scandata_session2.h5",
+        "trace": {
+          "copied": false,
+          "samples": 0,
+          "reason": "source has no position_trace"
+        },
+        "source_sessions": [
+          {
+            "source": "session_001",
+            "start": 0,
+            "end": 4
+          }
+        ]
+      }
+    ]
+  }
+}
