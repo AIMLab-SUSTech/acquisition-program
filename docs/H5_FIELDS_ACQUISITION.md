@@ -86,7 +86,7 @@
 | `dark_shape` | int[2] | 条件 | 实际参与扣减的暗场尺寸 |
 | `dark_tiff_path` | str | 条件 | 暗场 TIFF 相对路径，如 `raw_data/dark.tif` |
 | `tiff_frames_enabled` | bool | P F | 是否逐帧存 TIFF |
-| `tiff_frames_state` | str | P F | 逐帧 TIFF 的处理阶段（与 `processing_state` 一致） |
+| `tiff_frames_state` | str | P F | 逐帧 TIFF 的处理阶段；v1.4.12 起固定为 `raw`（扣暗前） |
 | `tiff_frame_count` | int | P F | 实际写出的 TIFF 张数（收尾时写） |
 | `tiff_image_path` / `tiff_image_state` | str | M | 手动单帧的扣暗前 TIFF 路径 / `raw` |
 | `position_unit` / `position_columns` | str | P F M | `mm` / `x,y`；单帧为 `not_applicable_single_frame`（坐标系） |
@@ -136,8 +136,8 @@
 
 | 文件 | 处理阶段 | 说明 |
 |---|---|---|
-| `raw_data/scan_###.tif` | 与 H5 相同（扣暗后） | 逐帧副本，编号是**文件内全局帧号**，追加后不会覆盖上一段 |
-| `raw_data/dark_session###.tif` | 暗场 | 每段会话一份，追加时保留历史暗场 |
+| `raw_data/scan_###.tif` | **扣暗前、裁剪后的原始帧**（v1.4.12 起） | 逐帧副本，编号是**文件内全局帧号**，追加后不会覆盖上一段；H5 `/data` 仍是扣暗后 |
+| `raw_data/dark_session###.tif` | 暗场（扣暗前） | 每段会话一份，追加时保留历史暗场 |
 | `raw_data/dark.tif` | 暗场 | 仅第一段会话另写一份，兼容旧脚本；后续会话不再覆盖 |
 | `raw_data/scandata.tif` | **扣暗前** | 手动单帧固定保留，便于重新扣暗 |
 | `raw_data/scandata_dark.tif` | 暗场 | 手动单帧采集暗场时写 |

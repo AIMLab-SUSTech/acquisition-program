@@ -275,8 +275,8 @@ class LivePreviewWorker(QThread):
 # =========================================================
 class ScanWorker(QThread):
     # 定义信号：用来告诉主界面更新
-    # update_signal 传递: (图像数据, 当前X, 当前Y, 当前索引)
-    update_signal = pyqtSignal(object, float, float, int, float) 
+    # update_signal 传递: (H5扣暗图, 当前X, 当前Y, 当前索引, 帧时刻, 扣暗前原始图)
+    update_signal = pyqtSignal(object, float, float, int, float, object) 
     log_signal = pyqtSignal(str, str) # (消息内容, 颜色类型)
     finished_signal = pyqtSignal(bool, str)
 
@@ -509,6 +509,8 @@ class ScanWorker(QThread):
                 raw_img = self.worker_crop(raw_img)
                 if raw_img is None:
                     raise RuntimeError(f"第 {i} 点图像裁剪失败，采集失败")
+                # 逐帧 TIFF 保存扣暗前、裁剪后的原始帧；H5 仍保存扣暗后数组。
+                raw_for_tiff = raw_img.copy()
 
                 # 处理暗场 
                 if self.dark_frame is not None:
@@ -541,7 +543,8 @@ class ScanWorker(QThread):
                     cur_x, cur_y
                 )
                 self.update_signal.emit(
-                    final_data.copy(), logical_x, logical_y, i, frame_host
+                    final_data.copy(), logical_x, logical_y, i, frame_host,
+                    raw_for_tiff,
                 )
 
             success = True
@@ -573,7 +576,7 @@ class FlyScanWorker(QThread):
     不需要很准”的要求；飞扫轴按设定速度匀速运动，另一轴逐行步进。
     """
 
-    update_signal = pyqtSignal(object, float, float, int, float)
+    update_signal = pyqtSignal(object, float, float, int, float, object)
     log_signal = pyqtSignal(str, str)
     finished_signal = pyqtSignal(bool, str)
     trace_signal = pyqtSignal(object)
@@ -686,6 +689,8 @@ class FlyScanWorker(QThread):
         img = self._crop(raw_img)
         if img is None:
             raise RuntimeError("图像裁剪失败")
+        # 逐帧 TIFF 保存扣暗前、裁剪后的原始帧。
+        raw_for_tiff = img.copy()
         if self.dark_frame is not None:
             if img.shape != self.dark_frame.shape:
                 raise RuntimeError(
@@ -694,8 +699,8 @@ class FlyScanWorker(QThread):
                 )
             sub = img.astype(np.int32) - self.dark_frame.astype(np.int32)
             sub[sub < 0] = 0
-            return sub.astype(np.uint16)
-        return img if img.dtype == np.uint16 else img.astype(np.uint16)
+            return sub.astype(np.uint16), raw_for_tiff
+        return img if img.dtype == np.uint16 else img.astype(np.uint16), raw_for_tiff
 
     # --- 运动 ---
     def _apply_fly_speed(self):
@@ -875,9 +880,11 @@ class FlyScanWorker(QThread):
                             cam_epoch=cam_ts,
                             counter=cam_no,
                         )
-                    img = self._prepare_frame(raw)
+                    img, raw_for_tiff = self._prepare_frame(raw)
                     lx, ly = self._logical_position()
-                    self.update_signal.emit(img, lx, ly, idx, frame_host)
+                    self.update_signal.emit(
+                        img, lx, ly, idx, frame_host, raw_for_tiff
+                    )
                     idx += 1
                     frames = idx
 
@@ -3849,8 +3856,9 @@ class LogicWindow(ModernUI):
             "dark_source": dark_src if dark is not None else "none",
         }
         if kind != "manual":
-            # 逐帧 TIFF 由扣暗后的同一份数组写出，处理阶段与 H5 一致
-            out["tiff_frames_state"] = state
+            # 逐帧 TIFF 现在保存扣暗前、裁剪后的原始帧，和 H5 的
+            # processing_state 无关；显式标记 raw 便于读取端判断。
+            out["tiff_frames_state"] = "raw"
         if dark is not None:
             out["dark_shape"] = [int(dark.shape[0]), int(dark.shape[1])]
             if dark_tiff:
@@ -4094,8 +4102,14 @@ class LogicWindow(ModernUI):
             + (f"（{', '.join(str(a) for a in applied)}）" if applied else "")
         )
 
-    def _update_scan_preview(self, img_data, cur_x, cur_y, idx, frame_host=None):
+    def _update_scan_preview(
+        self, img_data, cur_x, cur_y, idx, frame_host=None, raw_img=None
+    ):
         """处理子线程发来的图像更新信号。
+
+        ``img_data`` 是 H5 保存的扣暗后数组；``raw_img`` 是扣暗前、裁剪后的
+        原始帧，仅用于逐帧 TIFF。旧调用/旧 worker 没有 raw_img 时回退为
+        img_data，保持兼容。
 
         ``frame_host`` 是 worker 实际读到该帧时的 perf_counter 时刻；缺失时
         回退为写盘时刻（并在 H5 里标成 ``write_side``）。
@@ -4123,7 +4137,12 @@ class LogicWindow(ModernUI):
                 self.log_warning(f"TIFF 已存在且不属于本会话，跳过: {path}")
             else:
                 try:
-                    _save_raw_tif(path, img_data, self.bit_depth)
+                    tiff_data = raw_img if raw_img is not None else img_data
+                    if getattr(tiff_data, "shape", None) != getattr(
+                        img_data, "shape", None
+                    ):
+                        tiff_data = img_data
+                    _save_raw_tif(path, tiff_data, self.bit_depth)
                     self._tiff_frame_count = int(
                         getattr(self, "_tiff_frame_count", 0)
                     ) + 1

@@ -1,5 +1,29 @@
 # 变更记录
 
+## v1.4.12
+
+逐帧 TIFF 改为保存**扣暗前**的原始帧。
+
+### 变化
+
+- H5 `/data`：不变，仍是扣暗、负值截 0 后的数组；
+- `raw_data/scan_###.tif`：改为保存**扣暗前、裁剪后**的原始帧，可用于重新扣暗；
+- 暗场 `raw_data/dark_session###.tif` / `dark.tif`：不变，仍是原始暗场；
+- H5 `tiff_frames_state` 固定写 `"raw"`；`processing_state` 仍描述 H5 数组。
+
+### 原因
+
+此前 worker 先扣暗再 emit，H5 和 TIFF 都写同一份 `img_data`，所以
+`scan_027.tif` 与 H5 第 28 帧逐像素相同。现在 worker 同时传出
+`raw_for_tiff`，主线程用它写 TIFF，H5 仍写扣暗后的 `img_data`。
+
+### 兼容性
+
+- 旧数据不会被改写：旧目录的 `scan_###.tif` 仍是扣暗后副本；
+- 读取端若之前假设 TIFF == H5，需要改为分别读取；
+- 逐点扫描和飞扫两条路径都已改；测试快照中
+  `tiff_frames_state=raw`，且 TIFF 与 H5 不再相等。
+
 ## v1.4.11
 
 修复 1024×1024 高帧率仍只有约 31 fps、实际 48 帧的问题。
