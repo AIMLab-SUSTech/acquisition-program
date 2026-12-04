@@ -296,6 +296,8 @@ class AndorCamera(Camera):
         self._buffers: list[Any] = []
         self._width = 0
         self._height = 0
+        self._sensor_width = 0
+        self._sensor_height = 0
         self._stride = 0
         self._buffer_size = 0
         self._library_ready = False
@@ -373,7 +375,10 @@ class AndorCamera(Camera):
         info: dict[str, Any] = {
             "model": self.model_label,
             "serial": self.serial_number,
-            "sensor": f"{self._width}x{self._height}",
+            "sensor": f"{self._sensor_width or self._width}x"
+                      f"{self._sensor_height or self._height}",
+            "width": int(self._sensor_width or self._width),
+            "height": int(self._sensor_height or self._height),
             "pixel_um": self.pixel_size_um,
             "pixel_source": self.pixel_size_source,
             "bit_depth": self.get_bit_depth(),
@@ -555,12 +560,72 @@ class AndorCamera(Camera):
             serial = ""
         self.serial_number = serial or None
         self._refresh_geometry()
+        self._refresh_sensor_geometry()
+
+    def _refresh_sensor_geometry(self) -> None:
+        """记录传感器全幅尺寸，硬件 ROI 的坐标以它为准。"""
+        try:
+            self._sensor_width = self._get_int("SensorWidth")
+            self._sensor_height = self._get_int("SensorHeight")
+        except RuntimeError:
+            self._sensor_width = self._width
+            self._sensor_height = self._height
 
     def _refresh_geometry(self) -> None:
         self._width = self._get_int("AOIWidth")
         self._height = self._get_int("AOIHeight")
         self._stride = self._get_int("AOIStride")
         self._buffer_size = self._stride * self._height
+
+    def get_roi_steps(self) -> tuple[int, int]:
+        """Zyla 的 AOI 宽/高按 4 px 对齐。"""
+        return 4, 4
+
+    def set_roi(
+        self, width: int, height: int, off_x: int = 0, off_y: int = 0
+    ) -> dict[str, int]:
+        """设置硬件 AOI，偏移相对全幅中心；返回实际 ROI 几何。
+
+        应用层的 ``_apply_hardware_roi`` 用 ``info()['width'/'height']`` 作为
+        全幅尺寸，因此这里必须用 SensorWidth/Height，而不是当前 AOI。
+        """
+        self._require_handle()
+        full_w = int(self._sensor_width or self._width)
+        full_h = int(self._sensor_height or self._height)
+        if full_w <= 0 or full_h <= 0:
+            raise RuntimeError("Andor 传感器尺寸无效，无法设置硬件 ROI")
+        step_x, step_y = self.get_roi_steps()
+        width = max(step_x, min(int(width), full_w))
+        height = max(step_y, min(int(height), full_h))
+        width = max(step_x, (width // step_x) * step_x)
+        height = max(step_y, (height // step_y) * step_y)
+        left = full_w // 2 + int(off_x) - width // 2 + 1  # AOILeft 1-based
+        top = full_h // 2 + int(off_y) - height // 2 + 1
+        left = max(1, min(left, full_w - width + 1))
+        top = max(1, min(top, full_h - height + 1))
+
+        was_grabbing = self.is_grabbing
+        if was_grabbing:
+            self.stop_acquisition()
+        try:
+            for name, value in (
+                ("AOIWidth", width), ("AOIHeight", height),
+                ("AOILeft", left), ("AOITop", top),
+            ):
+                self._check(
+                    self._at.AT_SetInt(self._handle, name, value),
+                    f"设置 Andor {name}",
+                )
+            self._refresh_geometry()
+        finally:
+            if was_grabbing:
+                self.start_acquisition()
+        return {
+            "width": int(self._width),
+            "height": int(self._height),
+            "x0": int(left - 1),
+            "y0": int(top - 1),
+        }
 
     def _apply_defaults(self, cooling: bool) -> None:
         """Global shutter + 16-bit readout (Zyla dual-gain mode), continuous."""
@@ -650,8 +715,8 @@ class AndorCamera(Camera):
                 desired = 1.0 / max(1e-3, self._user_frame_period)
             else:
                 desired = target
-            if self._exposure_s + 0.02 >= 1.0 / desired:
-                return  # a long exposure already limits the cycle time
+            if self._exposure_s >= 1.0 / desired:
+                return  # 曝光本身已经比目标帧周期长，帧率由曝光决定
             self._set_float("FrameRate", desired)
         except Exception as exc:  # rate capping is an optimisation, never fatal
             print(f"Andor 帧率限制失败（可忽略）：{exc}")

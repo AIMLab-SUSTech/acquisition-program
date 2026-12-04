@@ -3202,8 +3202,14 @@ class LogicWindow(ModernUI):
         self._scan_is_fly = fly_mode
         if fly_mode:
             # 不能只依赖 spin_fly_period.valueChanged：参数载入/相机重连后
-            # UI 可能显示 22 ms，但相机仍是默认 30 fps。扫描启动前先把飞扫
-            # 曝光下发（帧周期必须大于曝光+读出），再强制设置并核对实际帧周期。
+            # UI 可能显示 22 ms，但相机仍是默认 30 fps。扫描启动前先切到
+            # 连续触发（软件触发下 FrameRate 上限和实际流式帧率不是一回事），
+            # 再下发曝光/强制设置并核对实际帧周期。
+            try:
+                with self.camera_lock:
+                    self.camera.set_trigger_mode("continuous")
+            except Exception as exc:
+                self.log_warning(f"飞扫切换连续模式失败: {exc}")
             try:
                 fly_exposure_s = (
                     float(self.get_fly_scan_settings()["exposure_ms"]) / 1000.0
@@ -3212,6 +3218,18 @@ class LogicWindow(ModernUI):
                     self.camera.set_ex_time(fly_exposure_s)
             except Exception as exc:
                 self.log_warning(f"飞扫曝光下发失败: {exc}")
+            try:
+                min_period = float(self.camera.get_min_frame_period())
+                requested = self._fly_frame_period()
+                if min_period > 0 and requested < min_period * 0.98:
+                    value_ms = math.ceil(min_period * 1000.0 * 100.0) / 100.0
+                    self._set_fly_spin(self.spin_fly_period, value_ms)
+                    self.log_warning(
+                        f"帧周期 {requested * 1000:.2f} ms 短于相机连续模式"
+                        f"最短值 {min_period * 1000:.2f} ms，已改为 {value_ms:.2f} ms"
+                    )
+            except Exception as exc:
+                self.log_warning(f"读取相机最短帧周期失败: {exc}")
             self._apply_fly_period()
             self._verify_fly_period()
             try:
@@ -4808,6 +4826,8 @@ class LogicWindow(ModernUI):
             self.log_warning("采集/扫描进行中不能修改帧周期")
             return
         try:
+            with self.camera_lock:
+                self.camera.set_trigger_mode("continuous")
             exposure_s = (
                 float(self.get_fly_scan_settings()["exposure_ms"]) / 1000.0
             )
