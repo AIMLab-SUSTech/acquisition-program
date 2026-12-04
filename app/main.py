@@ -1216,6 +1216,7 @@ class LogicWindow(ModernUI):
         ):
             fly_spin.valueChanged.connect(self._update_fly_calc)
         self.spin_fly_period.valueChanged.connect(self._apply_fly_period)
+        self.btn_fly_period_min.clicked.connect(self._use_min_fly_period)
         self._update_fly_calc()
 
         # 飞扫曝光直接下发相机（防抖 250 ms），方便在预览里实时看光子数
@@ -1541,6 +1542,7 @@ class LogicWindow(ModernUI):
                 self.log_warning(f"读取帧周期失败: {exc}")
             self._update_fly_calc()
             self._update_fly_plan()
+            self._refresh_fly_period_min()
             # Andor：刷新快门/读出速率选项，并把当前读出设置写进日志
             self._refresh_shutter_combo()
             self._refresh_readout_rate_combo()
@@ -1646,6 +1648,7 @@ class LogicWindow(ModernUI):
             period = None
         self._update_fly_calc()
         self._update_fly_plan()
+        self._refresh_fly_period_min()
         return period
 
     def _update_roi_status_label(self):
@@ -4733,6 +4736,7 @@ class LogicWindow(ModernUI):
                     self._restore_fly_period_from_camera()
         self._update_fly_calc()
         self._update_fly_plan()
+        self._refresh_fly_period_min()
 
     def _restore_fly_period_from_camera(self):
         """设置失败/不支持时，把帧周期框恢复成相机实际值，避免计划按假周期计算。"""
@@ -4766,6 +4770,64 @@ class LogicWindow(ModernUI):
             self._update_fly_plan()
         else:
             self.log_info(f"飞扫帧周期已确认: {actual * 1000:.1f} ms")
+
+    def _refresh_fly_period_min(self):
+        """刷新“相机最短帧周期/最高帧率”提示和按钮状态。"""
+        label = getattr(self, "lbl_fly_period_min", None)
+        button = getattr(self, "btn_fly_period_min", None)
+        if label is None:
+            return
+        min_period = 0.0
+        if self.camera is not None and hasattr(self.camera, "get_min_frame_period"):
+            try:
+                min_period = float(self.camera.get_min_frame_period())
+            except Exception:
+                min_period = 0.0
+        if min_period > 0:
+            fps = 1.0 / min_period
+            label.setText(
+                f"相机最短帧周期: {min_period * 1000:.2f} ms（最高 {fps:.1f} fps）"
+            )
+            if button is not None:
+                button.setEnabled(not self.scan_in_progress)
+                button.setToolTip(
+                    f"设置为 {min_period * 1000:.2f} ms（{fps:.1f} fps）；"
+                    "会先下发当前飞扫曝光再设置帧周期"
+                )
+        else:
+            label.setText("相机最短帧周期: -（未连接或相机不支持）")
+            if button is not None:
+                button.setEnabled(False)
+
+    def _use_min_fly_period(self):
+        """一键把飞扫帧周期设为相机当前允许的最短值。"""
+        if self.camera is None or not hasattr(self.camera, "get_min_frame_period"):
+            self.log_warning("相机未连接或不支持查询最短帧周期")
+            return
+        if self.scan_in_progress:
+            self.log_warning("采集/扫描进行中不能修改帧周期")
+            return
+        try:
+            exposure_s = (
+                float(self.get_fly_scan_settings()["exposure_ms"]) / 1000.0
+            )
+            with self.camera_lock:
+                self.camera.set_ex_time(exposure_s)
+            min_period = float(self.camera.get_min_frame_period())
+        except Exception as exc:
+            self.log_error(f"读取相机最短帧周期失败: {exc}")
+            return
+        if min_period <= 0:
+            self.log_warning("相机没有返回有效的最短帧周期")
+            return
+        value_ms = math.ceil(min_period * 1000.0 * 100.0) / 100.0
+        value_ms = min(value_ms, float(self.spin_fly_period.maximum()))
+        self._set_fly_spin(self.spin_fly_period, value_ms)
+        self._apply_fly_period()
+        self.log_success(
+            f"飞扫帧周期已设为最短 {value_ms:.2f} ms"
+            f"（相机最高 {1.0 / min_period:.1f} fps）"
+        )
 
     def _update_fly_speed_limit(self):
         """按当前飞扫轴的硬件最大速度更新速度上限。"""
@@ -5273,6 +5335,7 @@ class LogicWindow(ModernUI):
                 pass
             self._update_fly_calc()
             self._update_fly_plan()
+            self._refresh_fly_period_min()
         except Exception as exc:
             self.log_error(f"设置飞扫曝光失败: {exc}")
 

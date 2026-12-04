@@ -476,7 +476,23 @@ class ModernUI(QMainWindow):
             "相机帧周期（= 1/帧率）。连接相机后自动读取；修改后会下发相机，"
             "帧距 = 速度 × 帧周期"
         )
-        form.addRow("帧周期:", self.spin_fly_period)
+        period_row = QHBoxLayout()
+        period_row.addWidget(self.spin_fly_period, 1)
+        self.btn_fly_period_min = QPushButton("最短")
+        self.btn_fly_period_min.setToolTip(
+            "把帧周期设为当前相机/曝光下允许的最短值（最高帧率）"
+        )
+        self.btn_fly_period_min.setEnabled(False)
+        period_row.addWidget(self.btn_fly_period_min)
+        form.addRow("帧周期:", period_row)
+
+        self.lbl_fly_period_min = QLabel("相机最短帧周期: -")
+        self.lbl_fly_period_min.setStyleSheet("color: #666;")
+        self.lbl_fly_period_min.setWordWrap(True)
+        self.lbl_fly_period_min.setToolTip(
+            "由相机 FrameRate 上限计算；改变 ROI、曝光或读出模式后会更新"
+        )
+        form.addRow("", self.lbl_fly_period_min)
 
         self.spin_fly_blur = QDoubleSpinBox()
         self.spin_fly_blur.setRange(0.0, 10000.0)

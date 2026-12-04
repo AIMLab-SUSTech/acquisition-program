@@ -962,6 +962,26 @@ class AndorCamera(Camera):
             return 1.0 / frame_rate
         return max(self.get_ex_time() + 0.005, 0.01)
 
+    def get_max_frame_rate(self) -> float:
+        """当前 ROI/曝光/触发模式下相机允许的最高帧率（fps）。"""
+        try:
+            if not self._is_implemented("FrameRate"):
+                return 0.0
+            value = ctypes.c_double()
+            code = self._at.AT_GetFloatMax(
+                self._require_handle(), "FrameRate", ctypes.byref(value)
+            )
+            if code == 0 and value.value > 0:
+                return float(value.value)
+        except Exception:
+            pass
+        return 0.0
+
+    def get_min_frame_period(self) -> float:
+        """当前设置下允许的最短帧周期（秒）；未知返回 0。"""
+        fps = self.get_max_frame_rate()
+        return 1.0 / fps if fps > 0 else 0.0
+
     def get_bit_depth(self) -> int:
         """Return the active bit depth (16 for ``Mono16``)."""
         try:
