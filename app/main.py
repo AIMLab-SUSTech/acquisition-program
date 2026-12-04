@@ -3198,6 +3198,19 @@ class LogicWindow(ModernUI):
         fly_mode = bool(force_fly) or (self.tabs.currentWidget() is self.tab_fly)
         self._scan_is_fly = fly_mode
         if fly_mode:
+            # 不能只依赖 spin_fly_period.valueChanged：参数载入/相机重连后
+            # UI 可能显示 22 ms，但相机仍是默认 30 fps。扫描启动前先把飞扫
+            # 曝光下发（帧周期必须大于曝光+读出），再强制设置并核对实际帧周期。
+            try:
+                fly_exposure_s = (
+                    float(self.get_fly_scan_settings()["exposure_ms"]) / 1000.0
+                )
+                with self.camera_lock:
+                    self.camera.set_ex_time(fly_exposure_s)
+            except Exception as exc:
+                self.log_warning(f"飞扫曝光下发失败: {exc}")
+            self._apply_fly_period()
+            self._verify_fly_period()
             try:
                 self.scanner = self._build_fly_scanner()
             except Exception as exc:
@@ -4730,6 +4743,29 @@ class LogicWindow(ModernUI):
             self._set_fly_spin(self.spin_fly_period, actual * 1000.0)
         except Exception:
             pass
+
+    def _verify_fly_period(self):
+        """核对飞扫页帧周期和相机实际值；不一致时按实际值重算计划。"""
+        if self.camera is None:
+            return
+        requested = self._fly_frame_period()
+        try:
+            actual = float(self.camera.get_frame_period())
+        except Exception as exc:
+            self.log_warning(f"读取相机实际帧周期失败: {exc}")
+            return
+        if not (0.001 <= actual <= 10.0):
+            return
+        if abs(actual - requested) > max(0.001, requested * 0.05):
+            self._set_fly_spin(self.spin_fly_period, actual * 1000.0)
+            self.log_warning(
+                f"飞扫帧周期未生效：请求 {requested * 1000:.1f} ms，"
+                f"相机实际 {actual * 1000:.1f} ms；已按实际值重算预计帧数"
+            )
+            self._update_fly_calc()
+            self._update_fly_plan()
+        else:
+            self.log_info(f"飞扫帧周期已确认: {actual * 1000:.1f} ms")
 
     def _update_fly_speed_limit(self):
         """按当前飞扫轴的硬件最大速度更新速度上限。"""

@@ -108,6 +108,7 @@ python tests\verify_samples.py            # 203 项字段/写盘/会话/读出�
 - [docs/XPS_GROUP6_TEST_2026-12-03.md](docs/XPS_GROUP6_TEST_2026-12-03.md)：Group6 高速台驱动/速度/轨迹实测
 - [docs/INCIDENT_2026-12-03_xps_hang.md](docs/INCIDENT_2026-12-03_xps_hang.md)：XPS 丢响应导致扫描挂起的堆栈与修复
 - [docs/ANDOR_560_1024_STABILITY_2026-12-03.md](docs/ANDOR_560_1024_STABILITY_2026-12-03.md)：560 MHz / 1024² / 最短曝光稳定性实测
+- [docs/INCIDENT_2026-12-04_fly_frame_period.md](docs/INCIDENT_2026-12-04_fly_frame_period.md)：飞扫实际帧数偏少的帧周期原因与修复
 - [docs/VERIFICATION_2026-12-01.md](docs/VERIFICATION_2026-12-01.md)：v1.4.0 写盘保护/会话/拆分验证
 - [docs/VERIFICATION_2026-11-29.md](docs/VERIFICATION_2026-11-29.md)：v1.3.0 字段语义验证
 - [docs/BUGFIX_2026-11-30_overwrite.md](docs/BUGFIX_2026-11-30_overwrite.md)：覆写变追加的缺陷分析
