@@ -3853,6 +3853,12 @@ class LogicWindow(ModernUI):
             "processing_state": state,
             "processing_state_source": "capture_branch",
             "has_dark": bool(dark is not None),
+            # 给外部读取端（MATLAB ptycho_load_scan_h5）一个明确标记：
+            # /data 是否已经扣过暗，避免再次扣暗。
+            "dark_subtracted": int(dark is not None),
+            "data_semantics": (
+                "dark-subtracted_clipped" if dark is not None else "raw"
+            ),
             "dark_source": dark_src if dark is not None else "none",
         }
         if kind != "manual":

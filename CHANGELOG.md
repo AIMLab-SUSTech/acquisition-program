@@ -1,5 +1,25 @@
 # 变更记录
 
+## v1.4.13
+
+给 H5 增加显式扣暗标记，避免 MATLAB 读取端二次扣暗。
+
+### 背景
+
+`ptycho_load_scan_h5.m` 对 v1 布局默认认为 `/data` 是原始计数；但采集程序
+在 `has_dark=True` 时写入的是**已扣暗**数组。H5 原来只有 `has_dark` /
+`processing_state`，外部读取端没有稳定字段判断，若再接一份 `dark.tif`
+就会扣第二次暗，导致大量像素被夹到 0、重建出现重复/低对比 tile。
+
+### 变化
+
+- H5 根属性新增：
+  - `dark_subtracted`：1/0，`/data` 是否已扣暗；
+  - `data_semantics`：`dark-subtracted_clipped` 或 `raw`；
+- `ptycho_load_scan_h5.m` 已支持 `dark_subtracted` 属性，优先于布局默认；
+- 旧数据没有这两个属性，MATLAB 读取时请显式设置 `p.h5_dark_subtracted=1`
+  （这些 H5 的 `/data` 已经扣暗）。
+
 ## v1.4.12
 
 逐帧 TIFF 改为保存**扣暗前**的原始帧。

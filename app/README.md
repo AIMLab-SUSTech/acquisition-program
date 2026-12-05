@@ -122,6 +122,7 @@ TIF 同样保留像素原值。扣暗场流程仍按原有逻辑执行；**实�
 | 时间 | `time_base`、`frame_time_origin`、`exposure_time_definition`、`frame_id_source` |
 | 写盘状态 | `scan_status`（`in_progress`/`completed`/`aborted`）、`scan_error`、`frame_count`、`frame_count_expected`、`length_check`、`scan_finished_utc`、`scan_duration_s` |
 | TIFF | `tiff_frames_enabled`、`tiff_frames_state`、`tiff_frame_count`；手动单帧为 `tiff_image_path`、`tiff_image_state` |
+| 扣暗标记 | `dark_subtracted`（1/0）、`data_semantics`（`dark-subtracted_clipped`/`raw`）；外部读取端据此判断是否还要扣暗 |
 | 飞扫轨迹 | `fly_trace_available`、`fly_trace_reason`、`fly_trace_source`、`fly_trace_rate_hz`、`fly_trace_time_base`、`fly_frame_position_source`、`fly_trace_covers_frames`、`fly_planned_frames`、`fly_actual_frames` |
 
 

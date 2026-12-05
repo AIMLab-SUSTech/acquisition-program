@@ -81,6 +81,8 @@
 | `legacy_pixel_size_note` | str | P F M | 说明 `pixel_size` 沿用飞扫计算像元 |
 | `processing_state` | str | P F M | `raw` 或 `dark_subtracted_clipped`，按实际分支 |
 | `processing_state_source` | str | P F M | `capture_branch`（由采集分支决定，非默认标签） |
+| `dark_subtracted` | int | P F M | **v1.4.13 起**：`/data` 是否已扣暗（1/0）；外部读取端据此避免二次扣暗 |
+| `data_semantics` | str | P F M | **v1.4.13 起**：`dark-subtracted_clipped` 或 `raw` |
 | `dark_source` | str | P F M | `captured_this_scan` / `captured_this_call` / `reused_session` / `none` |
 | `dark_captured_utc` | str | 条件 | 暗场采集时间（本地时间）；复用时沿用该值 |
 | `dark_shape` | int[2] | 条件 | 实际参与扣减的暗场尺寸 |
