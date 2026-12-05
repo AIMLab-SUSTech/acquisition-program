@@ -38,6 +38,58 @@ def _save_raw_tif(path, image_data, bit_depth):
     Image.fromarray(np.asarray(image_data, dtype=dtype)).save(path)
 
 
+class _ScanFrameWriter(QThread):
+    """飞扫写盘线程：从内存队列取帧，串行写 H5 和逐帧 TIFF。
+
+    采集线程/主线程只负责入队和 10–15 fps 预览，不在采集路径里做磁盘 IO。
+    """
+
+    def __init__(self, owner, max_queue=128):
+        super().__init__()
+        self.owner = owner
+        self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(max_queue)))
+        self._closed = False
+        self.error = ""
+        self.tiff_written = 0
+
+    def submit(self, img, raw, x, y, idx, frame_host):
+        if self._closed:
+            return False
+        try:
+            self._queue.put_nowait((img, raw, x, y, idx, frame_host))
+            return True
+        except queue.Full:
+            self.error = "写盘队列已满"
+            return False
+
+    def run(self):
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            img, raw, x, y, idx, frame_host = item
+            ok = self.owner._write_scan_to_h5(
+                img, x, y, frame_host=frame_host, record_failure=False
+            )
+            if not ok:
+                self.error = self.owner._h5_write_error or "H5 写入失败"
+                continue
+            if self.owner._save_raw_frames_enabled():
+                try:
+                    self.owner._write_scan_tiff_for_frame(raw, img, idx)
+                    self.tiff_written += 1
+                except Exception as exc:  # noqa: BLE001
+                    if not self.error:
+                        self.error = f"TIFF 写入失败: {exc}"
+
+    def close(self, timeout=120000):
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(None)
+        self.wait(int(timeout))
+
+
 class _AsyncTiffWriter:
     """逐帧 TIFF 的后台写线程。
 
@@ -1217,6 +1269,7 @@ class LogicWindow(ModernUI):
         self._scan_h5_handle = None
         self._scan_h5_handle_path = ""
         self._tiff_writer: _AsyncTiffWriter | None = None
+        self._scan_writer: _ScanFrameWriter | None = None
 
         # --- 3. 信号绑定 ---
         self.btn_open_cam.clicked.connect(self.start_init_camera)
@@ -3413,8 +3466,16 @@ class LogicWindow(ModernUI):
         self._session_owns_file = False
         self._close_scan_h5_handle()
         self._close_tiff_writer()
+        self._close_scan_writer()
         self._tiff_frame_count = 0
-        self._tiff_writer = _AsyncTiffWriter()
+        if fly_mode:
+            # 飞扫：采集线程只入队，H5/TIFF 全部由写盘线程完成
+            self._scan_writer = _ScanFrameWriter(self)
+            self._scan_writer.start()
+            self._tiff_writer = None
+        else:
+            self._scan_writer = None
+            self._tiff_writer = _AsyncTiffWriter()
         try:
             self._scan_origin_mm = (
                 float(self.motion.get_position(0)),
@@ -4184,6 +4245,27 @@ class LogicWindow(ModernUI):
         ``frame_host`` 是 worker 实际读到该帧时的 perf_counter 时刻；缺失时
         回退为写盘时刻（并在 H5 里标成 ``write_side``）。
         """
+        if getattr(self, "_scan_is_fly", False):
+            writer = getattr(self, "_scan_writer", None)
+            if writer is not None:
+                if not writer.submit(
+                    img_data, raw_img, cur_x, cur_y, idx, frame_host
+                ):
+                    self.log_warning("飞扫写盘队列已满，本帧未提交")
+                now = time.monotonic()
+                last = getattr(self, "_last_fly_preview_mono", 0.0)
+                if now - last >= 0.08:  # 飞扫预览限到约 12 fps
+                    self._last_fly_preview_mono = now
+                    self.image_view.update_image(
+                        self._apply_log_display(img_data),
+                        show_mask=self.chk_mask.isChecked(),
+                        bit_depth=self.bit_depth,
+                        diameter_px=self.spin_circle_diameter.value(),
+                        raw_image=img_data,
+                    )
+                self._update_fly_actual(cur_x, cur_y)
+                return
+
         show_mask = self.chk_mask.isChecked()
         self.image_view.update_image(
             self._apply_log_display(img_data),
@@ -4227,6 +4309,8 @@ class LogicWindow(ModernUI):
             self._update_fly_actual(cur_x, cur_y)
 
     def _scan_finished(self, success, message):
+        # 先排空写盘队列，后续轨迹/收尾按完整帧数处理
+        self._close_scan_writer()
         if getattr(self, "_scan_is_fly", False):
             actual = self._fly_actual
             if actual["frames"]:
@@ -4247,7 +4331,8 @@ class LogicWindow(ModernUI):
                 max_frames=self._committed_frames(),
             )
 
-        # 收尾：核对节点与长度，按“实际写盘结果”给状态，不用 worker 的成功冒充写盘成功
+        # 收尾：先等写盘线程把队列排空，再核对节点与长度
+        self._close_scan_writer()
         result = self._finalize_scan_h5(success, message)
         written = int(result.get("frames", 0))
         status = result.get("status")
@@ -4274,16 +4359,29 @@ class LogicWindow(ModernUI):
         self._restore_live_preview_after_scan()
 
     # ---------------- H5 写盘（新建独占 / 追加校验 / 会话记录） ----------------
-    def _write_scan_to_h5(self, img_data, cur_x, cur_y, h5_path=None, frame_host=None):
+    def _write_scan_to_h5(
+        self, img_data, cur_x, cur_y, h5_path=None, frame_host=None,
+        record_failure=True,
+    ):
         """写入一帧；返回是否成功。失败会计数并由收尾标记 write_failed。"""
         path = h5_path or os.path.join(self.save_dir, self.current_scan_h5_name)
         if int(getattr(self, "_h5_write_failures", 0)) > 0:
             # 已经失败过：不再提交后续帧，保证 H5 前缀与采集/TIFF/轨迹帧号一致
             return False
+
+        def fail(message):
+            if record_failure:
+                self._record_write_failure(message)
+            else:
+                self._h5_write_failures = int(
+                    getattr(self, "_h5_write_failures", 0)
+                ) + 1
+                self._h5_write_error = str(message)
+
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
         except OSError as exc:
-            self._record_write_failure(f"创建目录失败 {path}: {exc}")
+            fail(f"创建目录失败 {path}: {exc}")
             return False
 
         frame = np.array(img_data, dtype=np.uint16)
@@ -4351,17 +4449,38 @@ class LogicWindow(ModernUI):
             return True
         except FileExistsError:
             # 目标属于别人：不置 owns，收尾/轨迹/TIFF 都不会碰它
-            self._record_write_failure(
-                f"目标文件已存在，新建模式拒绝追加：{path}"
-            )
+            fail(f"目标文件已存在，新建模式拒绝追加：{path}")
             return False
         except Exception as exc:  # noqa: BLE001
-            self._record_write_failure(str(exc))
+            fail(str(exc))
             return False
 
     def _close_scan_h5_handle(self):
         # H5 每帧写完即关闭；保留此方法兼容收尾/起扫调用。
         return
+
+    def _write_scan_tiff_for_frame(self, raw_img, img_data, idx):
+        """写盘线程调用：保存当前帧的扣暗前 TIFF。"""
+        raw_data_dir = os.path.join(self.save_dir, "raw_data")
+        os.makedirs(raw_data_dir, exist_ok=True)
+        global_index = int(getattr(self, "_session_frame_start", 0)) + int(idx)
+        path = os.path.join(raw_data_dir, f"scan_{global_index:03d}.tif")
+        if os.path.exists(path) and not getattr(self, "_session_owns_file", False):
+            return
+        tiff_data = raw_img if raw_img is not None else img_data
+        if getattr(tiff_data, "shape", None) != getattr(img_data, "shape", None):
+            tiff_data = img_data
+        _save_raw_tif(path, tiff_data, self.bit_depth)
+
+    def _close_scan_writer(self):
+        writer = getattr(self, "_scan_writer", None)
+        self._scan_writer = None
+        if writer is None:
+            return
+        writer.close()
+        self._tiff_frame_count = int(writer.tiff_written)
+        if writer.error:
+            self.log_warning(f"飞扫写盘线程: {writer.error}")
 
     def _close_tiff_writer(self):
         writer = getattr(self, "_tiff_writer", None)
