@@ -5,6 +5,7 @@ import io
 import math
 import importlib
 import threading
+import queue
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -35,6 +36,55 @@ def _save_raw_tif(path, image_data, bit_depth):
     """按采集位深选择最小存储类型，保留像素原值，不移位、不缩放。"""
     dtype = np.uint8 if bit_depth <= 8 else np.uint16
     Image.fromarray(np.asarray(image_data, dtype=dtype)).save(path)
+
+
+class _AsyncTiffWriter:
+    """逐帧 TIFF 的后台写线程。
+
+    高帧率下 PIL 写 2 MB TIFF 可能超过一帧周期；放到后台，主线程只入队，
+    避免 GUI/主线程阻塞导致相机缓冲溢出。队列满时丢 TIFF 而不是丢采集帧。
+    """
+
+    def __init__(self, max_queue=32):
+        self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(max_queue)))
+        self._thread = threading.Thread(
+            target=self._run, name="scan-tiff-writer", daemon=True
+        )
+        self.written = 0
+        self.dropped = 0
+        self.errors: list[str] = []
+        self._closed = False
+        self._thread.start()
+
+    def submit(self, path, image_data, bit_depth):
+        if self._closed:
+            return False
+        try:
+            self._queue.put_nowait((path, image_data, int(bit_depth)))
+            return True
+        except queue.Full:
+            self.dropped += 1
+            return False
+
+    def _run(self):
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            path, image_data, bit_depth = item
+            try:
+                _save_raw_tif(path, image_data, bit_depth)
+                self.written += 1
+            except Exception as exc:  # noqa: BLE001
+                if len(self.errors) < 20:
+                    self.errors.append(f"{path}: {exc}")
+
+    def close(self, timeout=60.0):
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(None)
+        self._thread.join(timeout)
 
 
 def _register_dll_directory(directory):
@@ -99,7 +149,7 @@ class DeviceLoader(QThread):
                         device_instance = PCOCamera()   
                     case "Andor":
                         from hardware.Andor.andor_camera import AndorCamera
-                        device_instance = AndorCamera()
+                        device_instance = AndorCamera(buffer_count=16)
                     case "Thorlabs":
                         module = _load_driver_module(
                             "Thorlabs", "thorlabs_camera"
@@ -1163,6 +1213,10 @@ class LogicWindow(ModernUI):
         self._session_owns_file = False
         self._owned_file_key = None
         self._append_target_key = None
+        # 高帧率写盘：H5 句柄跨帧复用，逐帧 TIFF 由后台线程写
+        self._scan_h5_handle = None
+        self._scan_h5_handle_path = ""
+        self._tiff_writer: _AsyncTiffWriter | None = None
 
         # --- 3. 信号绑定 ---
         self.btn_open_cam.clicked.connect(self.start_init_camera)
@@ -3350,7 +3404,10 @@ class LogicWindow(ModernUI):
         self._h5_write_error = ""
         self._frame_time_sources = set()
         self._session_owns_file = False
+        self._close_scan_h5_handle()
+        self._close_tiff_writer()
         self._tiff_frame_count = 0
+        self._tiff_writer = _AsyncTiffWriter()
         try:
             self._scan_origin_mm = (
                 float(self.motion.get_position(0)),
@@ -4148,12 +4205,16 @@ class LogicWindow(ModernUI):
                         img_data, "shape", None
                     ):
                         tiff_data = img_data
-                    _save_raw_tif(path, tiff_data, self.bit_depth)
-                    self._tiff_frame_count = int(
-                        getattr(self, "_tiff_frame_count", 0)
-                    ) + 1
+                    writer = getattr(self, "_tiff_writer", None)
+                    if writer is None:
+                        writer = _AsyncTiffWriter()
+                        self._tiff_writer = writer
+                    if writer.submit(path, tiff_data, self.bit_depth):
+                        self._tiff_frame_count = int(
+                            getattr(self, "_tiff_frame_count", 0)
+                        ) + 1
                 except Exception as e:
-                    self.log_warning(f"单帧 TIFF 保存失败（不影响 H5）: {e}")
+                    self.log_warning(f"单帧 TIFF 入队失败（不影响 H5）: {e}")
 
         if getattr(self, "_scan_is_fly", False):
             self._update_fly_actual(cur_x, cur_y)
@@ -4290,6 +4351,25 @@ class LogicWindow(ModernUI):
         except Exception as exc:  # noqa: BLE001
             self._record_write_failure(str(exc))
             return False
+
+    def _close_scan_h5_handle(self):
+        # H5 每帧写完即关闭；保留此方法兼容收尾/起扫调用。
+        return
+
+    def _close_tiff_writer(self):
+        writer = getattr(self, "_tiff_writer", None)
+        self._tiff_writer = None
+        if writer is None:
+            return
+        writer.close()
+        self._tiff_frame_count = int(writer.written)
+        if writer.dropped:
+            self.log_warning(
+                f"逐帧 TIFF 写入队列满，丢弃 {writer.dropped} 帧"
+                "（H5 数据不受影响）"
+            )
+        for err in writer.errors[:5]:
+            self.log_warning(f"单帧 TIFF 保存失败（不影响 H5）: {err}")
 
     def _record_write_failure(self, message):
         self._h5_write_failures = int(getattr(self, "_h5_write_failures", 0)) + 1
@@ -4580,6 +4660,9 @@ class LogicWindow(ModernUI):
         ``/data`` 比 ``/y``、``/frame_id`` 长，导致读取端错位。
         """
         result = {"status": "aborted", "frames": 0, "error": str(message or "")}
+        # 先把后台 TIFF 队列排空、H5 句柄落盘，再重新打开做收尾。
+        self._close_tiff_writer()
+        self._close_scan_h5_handle()
         path = os.path.join(self.save_dir, self.current_scan_h5_name)
         if not getattr(self, "_session_owns_file", False):
             # 目标文件被抢占或从未成功创建：不属于本会话，绝不改写
