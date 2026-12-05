@@ -47,6 +47,8 @@ class _ScanFrameWriter(QThread):
     def __init__(self, owner, max_queue=128):
         super().__init__()
         self.owner = owner
+        checker = getattr(owner, "_save_raw_frames_enabled", None)
+        self.save_tiff = bool(checker()) if callable(checker) else False
         self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(max_queue)))
         self._closed = False
         self.error = ""
@@ -63,24 +65,33 @@ class _ScanFrameWriter(QThread):
             return False
 
     def run(self):
+        # 采集过程中只把帧收进内存，不写 H5/TIFF；扫描结束后统一落盘。
+        frames: list = []
         while True:
             item = self._queue.get()
             if item is None:
-                return
-            img, raw, x, y, idx, frame_host = item
+                break
+            frames.append(item)
+
+        for img, raw, x, y, idx, frame_host in frames:
+            try:
+                processed = self.owner._process_fly_frame(raw)
+            except Exception as exc:  # noqa: BLE001
+                self.error = f"暗场处理失败: {exc}"
+                continue
             ok = self.owner._write_scan_to_h5(
-                img, x, y, frame_host=frame_host, record_failure=False
+                processed, x, y, frame_host=frame_host, record_failure=False
             )
             if not ok:
                 self.error = self.owner._h5_write_error or "H5 写入失败"
                 continue
-            if self.owner._save_raw_frames_enabled():
+            if self.save_tiff:
                 try:
-                    self.owner._write_scan_tiff_for_frame(raw, img, idx)
-                    self.tiff_written += 1
+                    self.owner._enqueue_scan_tiff(raw, img, idx)
                 except Exception as exc:  # noqa: BLE001
                     if not self.error:
-                        self.error = f"TIFF 写入失败: {exc}"
+                        self.error = f"TIFF 入队失败: {exc}"
+        self.buffered = len(frames)
 
     def close(self, timeout=120000):
         if self._closed:
@@ -904,6 +915,13 @@ class FlyScanWorker(QThread):
             )
             self.camera.set_trigger_mode("continuous")
             self.camera.set_ex_time(self.exposure_s)
+            try:
+                actual_period = float(self.camera.get_frame_period()) * 1e3
+            except Exception:
+                actual_period = float("nan")
+            self.log_signal.emit(
+                f"飞扫相机帧周期: {actual_period:.2f} ms", "info"
+            )
             self.camera.flush_image_queue()
             # 连续模式刚启动时第一帧会慢一拍，先预热掉，避免吃掉首行的帧。
             try:
@@ -1014,21 +1032,31 @@ class FlyScanWorker(QThread):
                             cam_epoch=cam_ts,
                             counter=cam_no,
                         )
-                    img, raw_for_tiff = self._prepare_frame(raw)
-                    lx, ly = self._approx_logical_position()
                     if self.frame_sink is not None:
+                        lx, ly = self._approx_logical_position()
+                        # 采集线程只裁剪，不做暗场减法；减法留给写盘线程，
+                        # 避免 1024² int32 运算拖慢 10 ms 级采集。
+                        raw_crop = self._crop(raw)
+                        if raw_crop is None:
+                            raise RuntimeError("图像裁剪失败")
                         if not self.frame_sink.submit(
-                            img, raw_for_tiff, lx, ly, idx, frame_host
+                            raw_crop, raw_crop, lx, ly, idx, frame_host
                         ):
                             self.log_signal.emit(
                                 "飞扫写盘队列已满，本帧未提交", "warning"
                             )
+                        preview_img = raw_crop
                     else:
+                        lx, ly = self._approx_logical_position()
+                        img, raw_for_tiff = self._prepare_frame(raw)
                         self.update_signal.emit(
                             img, lx, ly, idx, frame_host, raw_for_tiff
                         )
+                        preview_img = img
                     if idx % self.preview_every == 0:
-                        self.preview_signal.emit(img, lx, ly, idx, frame_host)
+                        self.preview_signal.emit(
+                            preview_img, lx, ly, idx, frame_host
+                        )
                     idx += 1
                     frames = idx
 
@@ -3521,7 +3549,7 @@ class LogicWindow(ModernUI):
             # 飞扫：采集线程只入队，H5/TIFF 全部由写盘线程完成
             self._scan_writer = _ScanFrameWriter(self)
             self._scan_writer.start()
-            self._tiff_writer = None
+            self._tiff_writer = _AsyncTiffWriter()
         else:
             self._scan_writer = None
             self._tiff_writer = _AsyncTiffWriter()
@@ -3570,7 +3598,7 @@ class LogicWindow(ModernUI):
                 speed_mm_s=fly_settings["speed_mm_s"],
                 pixel_size_mm=max(1e-6, float(self.spin_fly_pixel.value()) / 1000.0),
                 frame_sink=getattr(self, "_scan_writer", None),
-                preview_every=5,
+                preview_every=20,
             )
         else:
             self.worker = ScanWorker(
@@ -4557,6 +4585,19 @@ class LogicWindow(ModernUI):
         # H5 每帧写完即关闭；保留此方法兼容收尾/起扫调用。
         return
 
+    def _process_fly_frame(self, raw_img):
+        """写盘线程调用：对已裁剪的原始帧做暗场减法。"""
+        img = np.asarray(raw_img)
+        if self.dark_frame is not None:
+            if img.shape != self.dark_frame.shape:
+                raise RuntimeError(
+                    f"暗场尺寸不一致: 图像={img.shape}, 暗场={self.dark_frame.shape}"
+                )
+            sub = img.astype(np.int32) - self.dark_frame.astype(np.int32)
+            sub[sub < 0] = 0
+            return sub.astype(np.uint16)
+        return img if img.dtype == np.uint16 else img.astype(np.uint16)
+
     def _write_scan_tiff_for_frame(self, raw_img, img_data, idx):
         """写盘线程调用：保存当前帧的扣暗前 TIFF。"""
         raw_data_dir = os.path.join(self.save_dir, "raw_data")
@@ -4569,6 +4610,19 @@ class LogicWindow(ModernUI):
         if getattr(tiff_data, "shape", None) != getattr(img_data, "shape", None):
             tiff_data = img_data
         _save_raw_tif(path, tiff_data, self.bit_depth)
+
+    def _enqueue_scan_tiff(self, raw_img, img_data, idx):
+        """飞扫写盘线程只把 TIFF 入队，由 _AsyncTiffWriter 后台写。"""
+        writer = getattr(self, "_tiff_writer", None)
+        if writer is None:
+            return
+        raw_data_dir = os.path.join(self.save_dir, "raw_data")
+        global_index = int(getattr(self, "_session_frame_start", 0)) + int(idx)
+        path = os.path.join(raw_data_dir, f"scan_{global_index:03d}.tif")
+        tiff_data = raw_img if raw_img is not None else img_data
+        if getattr(tiff_data, "shape", None) != getattr(img_data, "shape", None):
+            tiff_data = img_data
+        writer.submit(path, tiff_data, self.bit_depth)
 
     def _close_scan_writer(self):
         writer = getattr(self, "_scan_writer", None)
@@ -4623,22 +4677,24 @@ class LogicWindow(ModernUI):
             return float(frame_host - t0), "host_read"
         return float(time.perf_counter() - t0), "write_side"
 
-    @staticmethod
-    def _create_scan_datasets(f, frame, x_val, y_val, frame_time):
+    def _create_scan_datasets(self, f, frame, x_val, y_val, frame_time):
         H, W = frame.shape
         created: list[str] = []
+        # 飞扫 10 ms 级帧周期下，gzip 的 CPU 开销会拖住写盘线程；飞扫改用
+        # lzf（快很多，体积略大），逐点扫描仍用 gzip。
+        compression = "lzf" if getattr(self, "_scan_is_fly", False) else "gzip"
         try:
             f.create_dataset(
                 "data", data=frame[np.newaxis], maxshape=(None, H, W),
-                compression="gzip", shuffle=True, chunks=(1, H, W),
+                compression=compression, shuffle=True, chunks=(1, H, W),
             )
             created.append("data")
             f.create_dataset(
-                "x", data=x_val, maxshape=(None,), compression="gzip", chunks=(1,)
+                "x", data=x_val, maxshape=(None,), compression=compression, chunks=(1,)
             )
             created.append("x")
             f.create_dataset(
-                "y", data=y_val, maxshape=(None,), compression="gzip", chunks=(1,)
+                "y", data=y_val, maxshape=(None,), compression=compression, chunks=(1,)
             )
             created.append("y")
             f.create_dataset(

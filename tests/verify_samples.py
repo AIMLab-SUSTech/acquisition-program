@@ -63,8 +63,9 @@ def verify_scan_core(path: Path, label: str, mode: str, status: str) -> dict:
         frames = int(data.shape[0])
         check(f"{label}: /data 三维 uint16", data.ndim == 3 and data.dtype == np.uint16,
               f"{data.shape} {data.dtype}")
-        check(f"{label}: 按帧分块 + gzip+shuffle",
-              data.chunks == (1,) + data.shape[1:] and data.compression == "gzip"
+        check(f"{label}: 按帧分块 + 压缩",
+              data.chunks == (1,) + data.shape[1:]
+              and data.compression in ("gzip", "lzf")
               and bool(data.shuffle), str(data.chunks))
         check(f"{label}: /x、/y float64 长度=帧数",
               f["x"].dtype == np.float64 and f["x"].shape == (frames,)
