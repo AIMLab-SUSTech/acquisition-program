@@ -2446,6 +2446,13 @@ class LogicWindow(ModernUI):
     def _start_live_preview(self):
         if not self.camera:
             return False
+        self._apply_preview_frame_period()
+        try:
+            with self.camera_lock:
+                if hasattr(self.camera, "flush_image_queue"):
+                    self.camera.flush_image_queue()
+        except Exception:
+            pass
         if self.live_worker is not None:
             if self.live_worker.isRunning():
                 self.log_warning("上一个取帧线程仍在停止中")
@@ -3291,7 +3298,7 @@ class LogicWindow(ModernUI):
                     )
             except Exception as exc:
                 self.log_warning(f"读取相机最短帧周期失败: {exc}")
-            self._apply_fly_period()
+            self._apply_fly_period(apply_to_camera=True)
             self._verify_fly_period()
             try:
                 self.scanner = self._build_fly_scanner()
@@ -4835,10 +4842,14 @@ class LogicWindow(ModernUI):
                 pass
         return 0.04
 
-    def _apply_fly_period(self):
-        """把飞扫页的帧周期下发相机，并刷新计算/预计张数。"""
+    def _apply_fly_period(self, *args, apply_to_camera=False):
+        """刷新飞扫帧周期计算；只有扫描启动时才真正下发相机。
+
+        UI 上改帧周期/点“最短”只更新计划，不改变实时预览帧率；否则相机被
+        设到 60–90 fps，而预览线程只按 30 fps 取帧，队列会积压、调光延迟。
+        """
         period = max(1e-3, float(self.spin_fly_period.value()) / 1000.0)
-        if self.camera is not None:
+        if apply_to_camera and self.camera is not None:
             setter = getattr(self.camera, "set_frame_period", None)
             if setter is None:
                 self.log_info("当前相机帧周期由硬件决定（不支持直接设置）")
@@ -4863,6 +4874,19 @@ class LogicWindow(ModernUI):
         self._update_fly_calc()
         self._update_fly_plan()
         self._refresh_fly_period_min()
+
+    def _apply_preview_frame_period(self):
+        """预览/调光时把相机留在 30 fps，避免高帧率把缓冲队列堆满。"""
+        if self.camera is None or self.scan_in_progress:
+            return
+        setter = getattr(self.camera, "set_frame_period", None)
+        if setter is None:
+            return
+        try:
+            with self.camera_lock:
+                setter(1.0 / 30.0)
+        except Exception:
+            pass
 
     def _restore_fly_period_from_camera(self):
         """设置失败/不支持时，把帧周期框恢复成相机实际值，避免计划按假周期计算。"""
