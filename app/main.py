@@ -679,6 +679,7 @@ class FlyScanWorker(QThread):
     """
 
     update_signal = pyqtSignal(object, float, float, int, float, object)
+    preview_signal = pyqtSignal(object, float, float, int, float)
     log_signal = pyqtSignal(str, str)
     finished_signal = pyqtSignal(bool, str)
     trace_signal = pyqtSignal(object)
@@ -695,6 +696,8 @@ class FlyScanWorker(QThread):
         fly_axis=1,
         speed_mm_s=2.5,
         pixel_size_mm=0.0025,
+        frame_sink=None,
+        preview_every=5,
     ):
         super().__init__()
         self.camera = camera
@@ -712,6 +715,15 @@ class FlyScanWorker(QThread):
         self._prev_velocity = None
         self._trace = None
         self.trace_data = None
+        # 高帧率：帧直接进写盘队列；GUI 只每 preview_every 帧拿一帧预览。
+        self.frame_sink = frame_sink
+        self.preview_every = max(1, int(preview_every))
+        self._line_t0 = 0.0
+        self._line_start = 0.0
+        self._line_end = 0.0
+        self._line_cross = 0.0
+        self._line_direction = 1
+        self._accel = 600.0
 
     # --- 逻辑/物理坐标 ---
     @property
@@ -744,6 +756,23 @@ class FlyScanWorker(QThread):
             lx * (-1.0 if self.inv_x else 1.0),
             ly * (-1.0 if self.inv_y else 1.0),
         )
+
+    def _approx_logical_position(self):
+        """飞扫时按梯形速度曲线估算当前位置，避免每帧两次 XPS 回读。"""
+        elapsed = max(0.0, time.monotonic() - self._line_t0)
+        speed = self.speed_mm_s
+        accel = max(1.0, float(self._accel))
+        t_acc = speed / accel
+        if elapsed < t_acc:
+            distance = 0.5 * accel * elapsed * elapsed
+        else:
+            distance = 0.5 * accel * t_acc * t_acc + speed * (elapsed - t_acc)
+        pos = self._line_start + self._line_direction * distance
+        lo, hi = sorted((self._line_start, self._line_end))
+        pos = max(lo, min(hi, pos))
+        if self.fly_axis == 0:
+            return pos, self._line_cross
+        return self._line_cross, pos
 
     def _wait_target(self, lx, ly, tol=0.003, timeout=60.0):
         deadline = time.monotonic() + timeout
@@ -957,6 +986,12 @@ class FlyScanWorker(QThread):
                 phys_axis = self._x_axis if self.fly_axis == 0 else self._y_axis
                 inv = self.inv_x if self.fly_axis == 0 else self.inv_y
                 fly_target = self._origin_phys[phys_axis] + (-1.0 if inv else 1.0) * end
+                self._line_start = start
+                self._line_end = end
+                self._line_cross = cross
+                self._line_direction = direction
+                self._accel = max(1.0, float(accel))
+                self._line_t0 = time.monotonic()
                 mover = self._start_fly_move(fly_target)
 
                 line_deadline = (
@@ -966,27 +1001,34 @@ class FlyScanWorker(QThread):
                     raw = self.camera.read_newest_image()
                     frame_host = time.perf_counter()
                     if self._trace is not None:
-                        # 相机硬件时间戳（PCO timestamp bcd）优先，主机时刻作对照
+                        # 相机硬件时间戳（PCO timestamp bcd）优先，主机时刻作对照。
+                        # 不再每帧做两次 XPS 位置回读；实际位置由 Gathering 轨迹
+                        # 在收尾时回填，避免位置查询拖慢 10 ms 级采集。
                         cam_ts = getattr(self.camera, "last_timestamp_s", None)
                         cam_no = getattr(self.camera, "last_image_counter", None)
-                        try:
-                            phys_x = float(self.motion.get_position(self._x_axis))
-                            phys_y = float(self.motion.get_position(self._y_axis))
-                        except Exception:
-                            phys_x = phys_y = float("nan")
                         self._trace.mark_frame(
                             time.monotonic(),
                             self.exposure_s,
-                            rec_x=phys_x,
-                            rec_y=phys_y,
+                            rec_x=float("nan"),
+                            rec_y=float("nan"),
                             cam_epoch=cam_ts,
                             counter=cam_no,
                         )
                     img, raw_for_tiff = self._prepare_frame(raw)
-                    lx, ly = self._logical_position()
-                    self.update_signal.emit(
-                        img, lx, ly, idx, frame_host, raw_for_tiff
-                    )
+                    lx, ly = self._approx_logical_position()
+                    if self.frame_sink is not None:
+                        if not self.frame_sink.submit(
+                            img, raw_for_tiff, lx, ly, idx, frame_host
+                        ):
+                            self.log_signal.emit(
+                                "飞扫写盘队列已满，本帧未提交", "warning"
+                            )
+                    else:
+                        self.update_signal.emit(
+                            img, lx, ly, idx, frame_host, raw_for_tiff
+                        )
+                    if idx % self.preview_every == 0:
+                        self.preview_signal.emit(img, lx, ly, idx, frame_host)
                     idx += 1
                     frames = idx
 
@@ -3527,6 +3569,8 @@ class LogicWindow(ModernUI):
                 fly_axis=0 if fly_settings["axis"] == "X" else 1,
                 speed_mm_s=fly_settings["speed_mm_s"],
                 pixel_size_mm=max(1e-6, float(self.spin_fly_pixel.value()) / 1000.0),
+                frame_sink=getattr(self, "_scan_writer", None),
+                preview_every=5,
             )
         else:
             self.worker = ScanWorker(
@@ -3544,6 +3588,7 @@ class LogicWindow(ModernUI):
         if fly_mode:
             self._last_trace = None
             self.worker.trace_signal.connect(self._on_trace_ready)
+            self.worker.preview_signal.connect(self._update_fly_preview_only)
 
         if not self._pause_live_preview_for_scan():
             self.btn_cap.setEnabled(True)
@@ -3650,6 +3695,34 @@ class LogicWindow(ModernUI):
                     if end > base:
                         aligned[base:end] = values[: end - base]
                     group.create_dataset(key, data=aligned)
+
+                # 用 Gathering 的实际位置回填 /x、/y：飞扫 worker 不再每帧
+                # 做 XPS 回读，H5 里的近似位置在这里被真实轨迹替换。
+                try:
+                    worker = getattr(self, "worker", None)
+                    stage_x = np.asarray(data.get("stage_x_mm", []), dtype=np.float64)
+                    stage_y = np.asarray(data.get("stage_y_mm", []), dtype=np.float64)
+                    if (
+                        worker is not None
+                        and stage_x.size
+                        and stage_y.size == stage_x.size
+                        and "x" in f and "y" in f
+                    ):
+                        wx = int(worker._x_axis)
+                        wy = int(worker._y_axis)
+                        ox, oy = worker._origin_phys[wx], worker._origin_phys[wy]
+                        inv_x = -1.0 if getattr(worker, "inv_x", False) else 1.0
+                        inv_y = -1.0 if getattr(worker, "inv_y", False) else 1.0
+                        lx = (stage_x - ox) * inv_x
+                        ly = (stage_y - oy) * inv_y
+                        lx = lx - lx[0]
+                        ly = ly - ly[0]
+                        end = min(total_frames, base + lx.size)
+                        if end > base:
+                            f["x"][base:end] = lx[: end - base]
+                            f["y"][base:end] = ly[: end - base]
+                except Exception as exc:  # noqa: BLE001
+                    self.log_warning(f"轨迹回填 /x、/y 失败: {exc}")
 
                 group.create_dataset(
                     "end_frame",
@@ -4240,6 +4313,21 @@ class LogicWindow(ModernUI):
             + (f"（{', '.join(str(a) for a in applied)}）" if applied else "")
         )
 
+    def _update_fly_preview_only(self, img_data, cur_x, cur_y, idx, frame_host=None):
+        """飞扫轻量预览：每 5 帧一次，不写盘。"""
+        now = time.monotonic()
+        last = getattr(self, "_last_fly_preview_mono", 0.0)
+        if now - last >= 0.08:
+            self._last_fly_preview_mono = now
+            self.image_view.update_image(
+                self._apply_log_display(img_data),
+                show_mask=self.chk_mask.isChecked(),
+                bit_depth=self.bit_depth,
+                diameter_px=self.spin_circle_diameter.value(),
+                raw_image=img_data,
+            )
+        self._update_fly_actual(cur_x, cur_y, frame_index=int(idx) + 1)
+
     def _update_scan_preview(
         self, img_data, cur_x, cur_y, idx, frame_host=None, raw_img=None
     ):
@@ -4319,6 +4407,9 @@ class LogicWindow(ModernUI):
         # 先排空写盘队列，后续轨迹/收尾按完整帧数处理
         self._close_scan_writer()
         if getattr(self, "_scan_is_fly", False):
+            self._fly_actual["frames"] = max(
+                int(self._fly_actual["frames"]), int(self._committed_frames())
+            )
             actual = self._fly_actual
             if actual["frames"]:
                 suffix = (
@@ -5553,10 +5644,13 @@ class LogicWindow(ModernUI):
         self._draw_fly_preview()
         self._save_fly_preview_image("plan")
 
-    def _update_fly_actual(self, cur_x, cur_y):
-        """飞扫每收到一帧就更新“实际”文本（帧数 + 位置范围）。"""
+    def _update_fly_actual(self, cur_x, cur_y, frame_index=None):
+        """飞扫更新“实际”文本（帧数 + 位置范围）。"""
         actual = self._fly_actual
-        actual["frames"] += 1
+        if frame_index is None:
+            actual["frames"] += 1
+        else:
+            actual["frames"] = max(int(actual["frames"]), int(frame_index))
         self._fly_actual_points.append((float(cur_x), float(cur_y)))
         for key, value in (("xmin", cur_x), ("xmax", cur_x),
                            ("ymin", cur_y), ("ymax", cur_y)):
