@@ -2548,6 +2548,14 @@ class LogicWindow(ModernUI):
     def _on_exposure_applied(self, exposure_ms):
         self.log_info(f"曝光: {exposure_ms:g} ms")
 
+    def _read_fresh_camera_frame(self):
+        """丢掉队列里关灯前的旧帧，再读一帧（暗场必须用这一帧）。"""
+        with self.camera_lock:
+            flush = getattr(self.camera, "flush_image_queue", None)
+            if callable(flush):
+                flush()
+            return self.camera.read_newest_image()
+
     def _pause_live_preview_for_scan(self):
         """让扫描线程独占相机，记住扫描后是否需要恢复实时预览。"""
         self._resume_live_after_scan = self.is_live
@@ -3390,8 +3398,7 @@ class LogicWindow(ModernUI):
 
         dark_result = dark_msg.exec()
         if dark_result == QMessageBox.StandardButton.Yes:
-            with self.camera_lock:
-                img_dark = self.camera.read_newest_image()
+            img_dark = self._read_fresh_camera_frame()
             if img_dark is None:
                 self.log_error("暗场采集失败：无法获取图像")
                 self.btn_cap.setEnabled(True)
@@ -5003,7 +5010,7 @@ class LogicWindow(ModernUI):
             return
         try:
             with self.camera_lock:
-                setter(1.0 / 30.0)
+                setter(1.0 / 25.0)
         except Exception:
             pass
 
@@ -5641,8 +5648,7 @@ class LogicWindow(ModernUI):
             result = msg.exec()
 
             if result == QMessageBox.StandardButton.Yes:
-                with self.camera_lock:
-                    self.cmi_dark = self.camera.read_newest_image()
+                self.cmi_dark = self._read_fresh_camera_frame()
                 if self.cmi_dark is None:
                     self.log_error("暗场采集失败：无法获取图像")
                     return
