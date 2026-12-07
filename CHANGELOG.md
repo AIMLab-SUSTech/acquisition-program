@@ -1,5 +1,33 @@
 # 变更记录
 
+## v1.4.21
+
+修复相机连接时报 Andor SDK 错误码 12（`AT_ERR_INVALIDHANDLE`）。
+
+### 现象
+
+- 相机已连接、设备管理器可见，Andor 自己的软件正常；
+- 采集程序点“打开”报“查询 Andor 相机数量失败（SDK 错误码 12）”；
+- 新开一个进程用同一 SDK 能正常打开相机。
+
+### 原因
+
+SDK 错误码 12 是 `AT_ERR_INVALIDHANDLE`，不是“相机没插好”。
+同一个进程里上一次连接没有正常 `AT_Close`/`AT_FinaliseLibrary` 时，
+再点“打开”会复用失效的 system handle，`AT_GetInt(DeviceCount)` 返回 12。
+
+### 修复
+
+- 查询 `DeviceCount` 遇到 12 时，先 `AT_FinaliseLibrary()` 再
+  `AT_InitialiseLibrary()`，重试一次；
+- 仍失败时给出明确提示：完全关闭采集程序再重开；
+- 不会影响正常连接路径。
+
+### 实机复采
+
+v1.4.20 行尾修复已实机复采：5 行帧数 24/23/22/21/23，共 113 帧，
+每行完整覆盖 4.4 mm，末帧在运动完成后 2–13.6 ms，不再提前 0.66–1.90 mm。
+
 ## v1.4.20
 
 修复 Global 连续飞扫行尾提前退出、末帧距终点 0.66–1.90 mm。

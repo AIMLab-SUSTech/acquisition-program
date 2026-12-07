@@ -495,10 +495,31 @@ class AndorCamera(Camera):
         device is kept open instead of being closed and reopened.
         """
         count = ctypes.c_longlong()
-        self._check(
-            self._at.AT_GetInt(AT_HANDLE_SYSTEM, "DeviceCount", ctypes.byref(count)),
-            "查询 Andor 相机数量",
+        code = self._at.AT_GetInt(
+            AT_HANDLE_SYSTEM, "DeviceCount", ctypes.byref(count)
         )
+        if code == 12:  # AT_ERR_INVALIDHANDLE：本进程 SDK 状态已失效
+            # 常见于上一次连接没有正常 AT_Close/Finalise，或连接时相机被
+            # 其他进程短暂占用。重新初始化一次 SDK，避免必须重启整个程序。
+            try:
+                self._at.AT_FinaliseLibrary()
+            except Exception:
+                pass
+            self._library_ready = False
+            self._initialise_library()
+            code = self._at.AT_GetInt(
+                AT_HANDLE_SYSTEM, "DeviceCount", ctypes.byref(count)
+            )
+        try:
+            self._check(code, "查询 Andor 相机数量")
+        except AndorSdkError as exc:
+            if getattr(exc, "code", None) == 12:
+                raise AndorSdkError(
+                    "查询 Andor 相机数量失败（SDK 错误码 12：句柄失效）。"
+                    "请完全关闭采集程序后重开；若仍失败，再检查 Andor SDK 安装。",
+                    12,
+                ) from exc
+            raise
         if count.value <= 0:
             raise RuntimeError(
                 "未发现 Andor 相机。请确认 USB 线已连接、相机已上电，"

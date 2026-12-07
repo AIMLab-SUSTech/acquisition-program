@@ -1112,6 +1112,7 @@ class FlyScanWorker(QThread):
                         idx += 1
                 except Exception as exc:  # noqa: BLE001
                     self.log_signal.emit(f"行尾补读帧失败: {exc}", "warning")
+                frames = idx
 
                 # 等该行减速停止，再进入下一行
                 deadline = time.monotonic() + 5.0
