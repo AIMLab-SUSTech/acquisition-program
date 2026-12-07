@@ -6,6 +6,7 @@ import math
 import importlib
 import threading
 import queue
+import json
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -735,6 +736,7 @@ class FlyScanWorker(QThread):
         self._line_cross = 0.0
         self._line_direction = 1
         self._accel = 600.0
+        self.line_events: list[dict] = []
 
     # --- 逻辑/物理坐标 ---
     @property
@@ -983,10 +985,14 @@ class FlyScanWorker(QThread):
                     "warning",
                 )
 
+            line_events = []
             for line in range(n_lines):
                 if not self.is_running:
                     raise RuntimeError("扫描已停止")
+                line_frame_start = idx
+                line_last_frame_host = None
                 cross = cross_positions[line]
+                line_dir = direction
                 start = -line_length / 2.0 if direction > 0 else line_length / 2.0
                 end = -start
 
@@ -1010,6 +1016,7 @@ class FlyScanWorker(QThread):
                 self._line_direction = direction
                 self._accel = max(1.0, float(accel))
                 self._line_t0 = time.monotonic()
+                t_move_start = time.perf_counter()
                 mover = self._start_fly_move(fly_target)
 
                 line_deadline = (
@@ -1018,6 +1025,7 @@ class FlyScanWorker(QThread):
                 while self.is_running:
                     raw = self.camera.read_newest_image()
                     frame_host = time.perf_counter()
+                    line_last_frame_host = frame_host
                     if self._trace is not None:
                         # 相机硬件时间戳（PCO timestamp bcd）优先，主机时刻作对照。
                         # 不再每帧做两次 XPS 位置回读；实际位置由 Gathering 轨迹
@@ -1060,20 +1068,50 @@ class FlyScanWorker(QThread):
                     idx += 1
                     frames = idx
 
-                    pos = lx if self.fly_axis == 0 else ly
-                    reached = (
-                        pos >= end - 1e-4 if direction > 0 else pos <= end + 1e-4
-                    )
-                    if reached:
-                        break
+                    # 行结束只认实际运动线程完成，不能用速度估算位置提前 break；
+                    # 指令 50 mm/s、实际约 39 mm/s 时估算会早停 1–2 mm。
                     if not mover.is_alive():
                         break
                     if time.monotonic() > line_deadline:
                         raise RuntimeError("飞行扫描超时，位移台可能未按预期运动")
 
                 mover.join(timeout=3.0)
+                t_motion_done = time.perf_counter()
                 if self._mover_error:
                     raise RuntimeError(f"飞扫轴运动失败: {self._mover_error}")
+
+                # 运动线程结束后再补读一帧，覆盖减速末段已曝光但还在相机队列里的帧。
+                try:
+                    tail_raw = self.camera.read_newest_image()
+                    tail_host = time.perf_counter()
+                    line_last_frame_host = tail_host
+                    if self._trace is not None:
+                        self._trace.mark_frame(
+                            time.monotonic(),
+                            self.exposure_s,
+                            rec_x=float("nan"),
+                            rec_y=float("nan"),
+                            cam_epoch=getattr(self.camera, "last_timestamp_s", None),
+                            counter=getattr(self.camera, "last_image_counter", None),
+                        )
+                    tail_lx, tail_ly = self._approx_logical_position()
+                    if self.frame_sink is not None:
+                        tail_crop = self._crop(tail_raw)
+                        if tail_crop is not None:
+                            self.frame_sink.submit(
+                                tail_crop, tail_crop, tail_lx, tail_ly, idx,
+                                tail_host,
+                            )
+                            idx += 1
+                    else:
+                        tail_img, tail_raw_tiff = self._prepare_frame(tail_raw)
+                        self.update_signal.emit(
+                            tail_img, tail_lx, tail_ly, idx,
+                            tail_host, tail_raw_tiff,
+                        )
+                        idx += 1
+                except Exception as exc:  # noqa: BLE001
+                    self.log_signal.emit(f"行尾补读帧失败: {exc}", "warning")
 
                 # 等该行减速停止，再进入下一行
                 deadline = time.monotonic() + 5.0
@@ -1084,7 +1122,27 @@ class FlyScanWorker(QThread):
                         break
                     time.sleep(0.01)
                 direction = -direction
+                event = {
+                    "line": line + 1,
+                    "direction": int(line_dir),
+                    "start": float(start),
+                    "end": float(end),
+                    "frame_start": int(line_frame_start),
+                    "frame_end": int(idx - 1),
+                    "frame_count": int(idx - line_frame_start),
+                    "t_move_start": float(t_move_start),
+                    "t_motion_done": float(t_motion_done),
+                    "t_last_frame": float(line_last_frame_host or 0.0),
+                }
+                line_events.append(event)
+                self.log_signal.emit(
+                    f"行 {line + 1}: {event['frame_count']} 帧，"
+                    f"末帧比运动完成早 "
+                    f"{(t_motion_done - (line_last_frame_host or t_motion_done)) * 1e3:.1f} ms",
+                    "info",
+                )
 
+            self.line_events = line_events
             success = True
             message = f"飞行扫描完成，共 {frames} 帧"
         except Exception as exc:
@@ -4434,6 +4492,17 @@ class LogicWindow(ModernUI):
     def _scan_finished(self, success, message):
         # 先排空写盘队列，后续轨迹/收尾按完整帧数处理
         self._close_scan_writer()
+        try:
+            worker = getattr(self, "worker", None)
+            events = getattr(worker, "line_events", None)
+            if events:
+                path = os.path.join(self.save_dir, self.current_scan_h5_name)
+                with h5py.File(path, "r+") as f:
+                    f.attrs["line_events_json"] = json.dumps(
+                        events, ensure_ascii=False
+                    )
+        except Exception as exc:
+            self.log_warning(f"写行事件时间线失败: {exc}")
         if getattr(self, "_scan_is_fly", False):
             self._fly_actual["frames"] = max(
                 int(self._fly_actual["frames"]), int(self._committed_frames())
