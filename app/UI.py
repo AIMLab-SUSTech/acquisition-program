@@ -253,10 +253,10 @@ class ModernUI(QMainWindow):
 
         # 轴组选择：一次扫描只用两个 XPS 轴组（X/Y），其余轴组保持空闲。
         # XPS 现场有 6 个轴组；Group5/6 也允许选，Group6 目前是 IMS300 高速台。
-        self.combo_axis_x = self.mk_combo(["Group1", "Group2", "Group3", "Group4", "Group5", "Group6"])
-        self.combo_axis_x.setCurrentText("Group1")
-        self.combo_axis_y = self.mk_combo(["Group1", "Group2", "Group3", "Group4", "Group5", "Group6"])
-        self.combo_axis_y.setCurrentText("Group2")
+        self.combo_axis_x = self.mk_combo(["Group1", "Group2", "Group3", "Group4", "Group5", "Group6", "GroupTraj"])
+        self.combo_axis_x.setCurrentText("GroupTraj")
+        self.combo_axis_y = self.mk_combo(["Group1", "Group2", "Group3", "Group4", "Group5", "Group6", "GroupTraj"])
+        self.combo_axis_y.setCurrentText("GroupTraj")
         for combo in (self.combo_axis_x, self.combo_axis_y):
             combo.setToolTip(
                 "选择本次扫描使用的两个 XPS 轴组（X/Y 各一个，不能相同）。"
@@ -431,6 +431,11 @@ class ModernUI(QMainWindow):
 
         g_range = QGroupBox("飞扫范围（矩形）"); f_range = QFormLayout()
         f_range.addRow("扫描模式:", QLabel("矩形（固定）"))
+        self.combo_fly_path = self.mk_combo([
+            "逐行往返（默认）",
+            "控制器 PVT",
+        ])
+        f_range.addRow("轨迹:", self.combo_fly_path)
         self.fly_range_x = QLineEdit("0.2"); self.fly_range_x.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.fly_range_y = QLineEdit("0.2"); self.fly_range_y.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.fly_step = QLineEdit("0.1"); self.fly_step.setAlignment(Qt.AlignmentFlag.AlignRight)

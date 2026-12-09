@@ -1,5 +1,35 @@
 # 变更记录
 
+## v1.4.22
+
+接入 XPS `GroupTraj`（MultipleAxes）整条 PVT 轨迹飞扫。
+
+### 变化
+
+- 运动层支持 `GroupTraj`：组内 X/Y 双 positioner 映射、组坐标移动、速度/位置读取；
+- 飞扫页新增“轨迹: 控制器 PVT”；
+- PVT Worker：一次上传 `.trj`，XPS 连续执行，相机全程连续取帧；
+- 帧标签、H5/TIFF、position_trace 沿用现有写盘路径；
+- 修复单组 GroupTraj 连接日志的 `groups[1]` IndexError；
+- 修复 PVT 预计路径预览：按整条连续轨迹（含掉头）绘制，不再用逐行点；
+- 修复 position_trace 首帧 NaN 导致 H5 `/x`、`/y` 全 NaN。
+
+### 实测（同路径同相机）
+
+```text
+Y 4.4 mm，X 3.2 mm，5 行，0.8 mm，25 mm/s，0.2 ms，10.43 ms
+逐行：141 帧，首末帧 6.108 s
+PVT：300 帧，首末帧 3.129 s
+```
+
+扫描时间缩短约 2.98 s（49%）；但 PVT 全程取帧 300 帧，逐帧 H5 写盘约 13.6 s，
+开始→数据可用反而为 24.74 s（逐行 18.65 s）。写盘批量化尚未完成。
+
+### 限制
+
+- PVT 帧标签目前统一为 `0/pvt`，尚未细分直线/掉头/行号；
+- 暗场测试用全零；正式采集需真实暗场。
+
 ## v1.4.21
 
 修复相机连接时报 Andor SDK 错误码 12（`AT_ERR_INVALIDHANDLE`）。

@@ -94,6 +94,9 @@ class xps(MotionController):
         self.groups = []
         self.stages = {}  # 存储 stage 信息
         self._stage_to_axis = {}  # axis index 到 stage name 的映射
+        self._axis_group = {}
+        self._axis_posname = {}
+        self._multi_group_axes = {}
         self._async_sid = None
         
         try:
@@ -201,6 +204,7 @@ class xps(MotionController):
         
         # 获取当前轴组状态
         status = self.xps.get_group_status()
+        next_axis = 0
         
         for idx, group_name in enumerate(group_list):
             if group_name not in self.xps.groups:
@@ -218,10 +222,15 @@ class xps(MotionController):
                 # 映射 axis 到对应的 stage
                 group_info = self.xps.groups.get(group_name, {})
                 positioners = group_info.get('positioners', [])
-                if positioners:
-                    stage_name = f"{group_name}.{positioners[0]}"
-                    self._stage_to_axis[idx] = stage_name
-                    print(f"  Axis {idx} -> Stage {stage_name}")
+                if len(positioners) > 1:
+                    self._multi_group_axes[group_name] = list(positioners)
+                for posname in positioners:
+                    stage_name = f"{group_name}.{posname}"
+                    self._stage_to_axis[next_axis] = stage_name
+                    self._axis_group[next_axis] = group_name
+                    self._axis_posname[next_axis] = posname
+                    print(f"  Axis {next_axis} -> Stage {stage_name}")
+                    next_axis += 1
             else:
                 # 需要初始化：只做 initialize，不自动 home。
                 # 未知行程/润滑状态的轴不能自动 home，否则会全行程运动到参考点；
@@ -248,9 +257,15 @@ class xps(MotionController):
                     # 映射 axis
                     group_info = self.xps.groups.get(group_name, {})
                     positioners = group_info.get('positioners', [])
-                    if positioners:
-                        stage_name = f"{group_name}.{positioners[0]}"
-                        self._stage_to_axis[idx] = stage_name
+                    if len(positioners) > 1:
+                        self._multi_group_axes[group_name] = list(positioners)
+                    for posname in positioners:
+                        stage_name = f"{group_name}.{posname}"
+                        self._stage_to_axis[next_axis] = stage_name
+                        self._axis_group[next_axis] = group_name
+                        self._axis_posname[next_axis] = posname
+                        print(f"  Axis {next_axis} -> Stage {stage_name}")
+                        next_axis += 1
                 except RuntimeError:
                     raise
                 except Exception as e:
@@ -303,6 +318,11 @@ class xps(MotionController):
     def move_by(self, distance, axis):
         """相对移动"""
         if self.xps is not None:
+            try:
+                self.move_to(float(self.get_position(axis)) + float(distance), axis)
+                return
+            except Exception:
+                pass
             # 使用高层接口
             stage_name = self._stage_to_axis.get(axis)
             if stage_name:
@@ -347,6 +367,25 @@ class xps(MotionController):
     def move_to(self, position, axis):
         """绝对移动"""
         if self.xps is not None:
+            group = self._axis_group.get(axis)
+            if group in getattr(self, "_multi_group_axes", {}):
+                try:
+                    names = self._multi_group_axes[group]
+                    ret = self.xps._xps.GroupPositionCurrentGet(
+                        self.xps._sid, group, len(names)
+                    )
+                    if ret[0] != 0:
+                        raise RuntimeError(f"读取 {group} 位置失败: {ret}")
+                    vals = list(ret[1:])
+                    posname = self._axis_posname.get(axis)
+                    vals[names.index(posname)] = float(position)
+                    self.xps.move_group(
+                        group, **{n.lower(): v for n, v in zip(names, vals)}
+                    )
+                    return
+                except Exception as e:
+                    print(f"XPS 组移动失败 (Axis {axis}, Group {group}): {e}")
+                    return
             # 使用高层接口
             stage_name = self._stage_to_axis.get(axis)
             if stage_name:
@@ -542,6 +581,21 @@ class xps(MotionController):
     def move_axis_async(self, axis, target):
         """在异步连接上做绝对移动；该调用会阻塞到运动完成，应由调用线程执行。"""
         self.ensure_async_connection()
+        group = self._axis_group.get(axis)
+        if group in getattr(self, "_multi_group_axes", {}):
+            names = self._multi_group_axes[group]
+            ret = self._async_driver.GroupPositionCurrentGet(
+                self._async_sid, group, len(names)
+            )
+            if ret[0] != 0:
+                return ret[0]
+            vals = list(ret[1:])
+            posname = self._axis_posname.get(axis)
+            vals[names.index(posname)] = float(target)
+            err, _ = self._async_driver.GroupMoveAbsolute(
+                self._async_sid, group, vals
+            )
+            return err
         stage = self.axis_stage(axis)
         err, ret = self._async_driver.GroupMoveAbsolute(
             self._async_sid, stage, [float(target)]

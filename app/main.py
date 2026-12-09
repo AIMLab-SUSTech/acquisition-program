@@ -22,6 +22,7 @@ from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QThread, QElapsedTimer
 # 导入 UI 定义
 from UI import ModernUI
 from position_trace import PositionTraceRecorder
+from pvt_trajectory import generate_flyscan
 from version import APP_VERSION, SOFTWARE_NAME
 
 # 不依赖启动程序时的当前工作目录。
@@ -710,6 +711,7 @@ class FlyScanWorker(QThread):
         pixel_size_mm=0.0025,
         frame_sink=None,
         preview_every=5,
+        frame_period_ms=None,
     ):
         super().__init__()
         self.camera = camera
@@ -737,8 +739,18 @@ class FlyScanWorker(QThread):
         self._line_direction = 1
         self._accel = 600.0
         self.line_events: list[dict] = []
+        self.phase_events: list[dict] = []
 
     # --- 逻辑/物理坐标 ---
+    def _phase(self, name):
+        try:
+            self.phase_events.append({
+                "phase": str(name),
+                "t": float(time.perf_counter()),
+            })
+        except Exception:
+            pass
+
     @property
     def _x_axis(self):
         return 1 if self.is_swap else 0
@@ -891,6 +903,7 @@ class FlyScanWorker(QThread):
         self.is_running = False
 
     def run(self):
+        self._phase("worker_start")
         success = False
         message = "飞行扫描未完成"
         origin = None
@@ -931,6 +944,7 @@ class FlyScanWorker(QThread):
                     self.camera.read_newest_image()
             except Exception as warm_exc:
                 self.log_signal.emit(f"相机预热失败: {warm_exc}", "warning")
+            self._phase("camera_ready")
 
             step = max(1e-6, float(self.scanner.step))
             if self.fly_axis == 0:
@@ -986,6 +1000,7 @@ class FlyScanWorker(QThread):
                 )
 
             line_events = []
+            self._phase("line_loop_start")
             for line in range(n_lines):
                 if not self.is_running:
                     raise RuntimeError("扫描已停止")
@@ -1144,6 +1159,7 @@ class FlyScanWorker(QThread):
                 )
 
             self.line_events = line_events
+            self._phase("line_loop_done")
             success = True
             message = f"飞行扫描完成，共 {frames} 帧"
         except Exception as exc:
@@ -1154,6 +1170,7 @@ class FlyScanWorker(QThread):
             if self._trace is not None:
                 try:
                     self.trace_data = self._trace.stop()
+                    self._phase("trace_stopped")
                     self.trace_signal.emit(self.trace_data)
                 except Exception as exc:
                     self.trace_data = None
@@ -1163,11 +1180,433 @@ class FlyScanWorker(QThread):
                     self._move_logical(origin[0], origin[1])
                 except Exception:
                     pass
+            self._phase("worker_done")
             self.finished_signal.emit(success, message)
 
 # =========================================================
-#  自定义图像显示控件
+#  连续蛇形飞扫：直线段连续，行尾同时换 X 行距
 # =========================================================
+class PVTFlyScanWorker(FlyScanWorker):
+    """控制器 PVT 整条轨迹：上传一次，XPS 连续执行，相机连续取帧。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.frame_meta = []
+        self.line_events = []
+        self._pv_t = None
+        self._pv_x = None
+        self._pv_y = None
+
+    def _build_trajectory(self):
+        step = max(1e-6, float(self.scanner.step))
+        if self.fly_axis == 0:
+            line_length = float(self.scanner.scan_range_x)
+            cross_length = float(self.scanner.scan_range_y)
+        else:
+            line_length = float(self.scanner.scan_range_y)
+            cross_length = float(self.scanner.scan_range_x)
+        rows = max(2, int(round(cross_length / step)) + 1)
+        d = generate_flyscan(
+            vx=self.speed_mm_s, vy=2.5,
+            ax=450.0, ay=7.5,
+            dx=line_length, dy=step, rows=rows, dt=0.001,
+        )
+        self._pv_t = np.asarray(d["t"], float)
+        # 快轴 = 飞扫轴；慢轴 = 交叉轴
+        fast = np.asarray(d["x"], float)
+        slow = np.asarray(d["y"], float)
+        if self.fly_axis == 0:
+            lx = -line_length / 2.0 + fast
+            ly = -cross_length / 2.0 + slow
+        else:
+            lx = -cross_length / 2.0 + slow
+            ly = -line_length / 2.0 + fast
+        self._pv_x = lx
+        self._pv_y = ly
+        return d, lx, ly
+
+    def _emit_at(self, raw, elapsed):
+        i = int(np.searchsorted(self._pv_t, max(0.0, elapsed), side="right") - 1)
+        i = max(0, min(i, len(self._pv_t) - 1))
+        lx = float(self._pv_x[i])
+        ly = float(self._pv_y[i])
+        raw_crop = self._crop(raw)
+        if raw_crop is None:
+            return
+        host = time.perf_counter()
+        idx = len(self.frame_meta)
+        if self.frame_sink is not None:
+            self.frame_sink.submit(raw_crop, raw_crop, lx, ly, idx, host)
+        else:
+            img, raw_tiff = self._prepare_frame(raw)
+            self.update_signal.emit(img, lx, ly, idx, host, raw_tiff)
+        if self._trace is not None:
+            self._trace.mark_frame(
+                time.monotonic(), self.exposure_s,
+                rec_x=float("nan"), rec_y=float("nan"),
+                cam_epoch=getattr(self.camera, "last_timestamp_s", None),
+                counter=getattr(self.camera, "last_image_counter", None),
+            )
+        self.frame_meta.append({
+            "idx": idx, "line": 0, "direction": 0,
+            "segment": "pvt", "t": float(host),
+        })
+        if idx % self.preview_every == 0:
+            self.preview_signal.emit(raw_crop, lx, ly, idx, host)
+
+    def run(self):
+        self._phase("pvt_worker_start")
+        success = False
+        message = "PVT 飞扫未完成"
+        origin = None
+        try:
+            motion = self.motion
+            if not hasattr(motion, "_multi_group_axes") or "GroupTraj" not in motion._multi_group_axes:
+                raise RuntimeError("XPS 未配置 GroupTraj（MultipleAxes）")
+            group = "GroupTraj"
+            xps = motion.xps
+            sid = xps._sid
+            origin = (
+                float(motion.get_position(0)),
+                float(motion.get_position(1)),
+            )
+            self._origin_phys = {0: origin[0], 1: origin[1]}
+            d, lx, ly = self._build_trajectory()
+            # 绝对坐标：origin + 逻辑坐标
+            ax = origin[0] + lx
+            ay = origin[1] + ly
+            t = d["t"]
+            vx = d["vy"]
+            vy = d["vx"]
+            lines = []
+            for i in range(len(t) - 1):
+                lines.append(
+                    f"{float(t[i+1]-t[i]):.8f}, "
+                    f"{float(ax[i+1]-ax[i]):.8f}, {float(vx[i+1]):.8f}, "
+                    f"{float(ay[i+1]-ay[i]):.8f}, {float(vy[i+1]):.8f}"
+                )
+            name = f"app_pvt_{int(time.time())}.trj"
+            xps.upload_trajectory(name, "\n".join(lines) + "\n")
+            xps._xps.MultipleAxesPVTVerification(sid, group, name)
+            self._phase("pvt_uploaded")
+
+            self.camera.set_trigger_mode("continuous")
+            self.camera.set_ex_time(self.exposure_s)
+            self.camera.set_frame_period(0.01043)
+            self.camera.flush_image_queue()
+            self.camera.read_newest_image()
+            self.camera.read_newest_image()
+
+            self._trace = PositionTraceRecorder(
+                motion, axes=(0, 1), fly_axis=self.fly_axis,
+                expected_duration_s=max(5.0, float(d["total_time"]) + 3.0),
+                pixel_size_mm=self.pixel_size_mm,
+            )
+            self._trace.start()
+            xps.move_group(group, x=float(ax[0]), y=float(ay[0]))
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if "Ready" in xps.get_group_status().get(group, ""):
+                    break
+                time.sleep(0.02)
+            self._phase("pvt_start_ready")
+            # 丢掉预定位期间积压的旧帧，PVT 从干净队列开始
+            self.camera.flush_image_queue()
+            self.camera.read_newest_image()
+
+            run_thread = threading.Thread(
+                target=xps._xps.MultipleAxesPVTExecution,
+                args=(sid, group, name, 1), daemon=True,
+            )
+            t0 = time.perf_counter()
+            run_thread.start()
+            while run_thread.is_alive() and self.is_running:
+                self._emit_at(self.camera.read_newest_image(), time.perf_counter() - t0)
+            run_thread.join(timeout=5.0)
+            # 行尾补一帧
+            try:
+                self._emit_at(self.camera.read_newest_image(), time.perf_counter() - t0)
+            except Exception:
+                pass
+            self._phase("pvt_motion_done")
+            success = True
+            message = f"PVT 飞扫完成，共 {len(self.frame_meta)} 帧"
+        except Exception as exc:
+            message = str(exc)
+        finally:
+            try:
+                if self._trace is not None:
+                    self.trace_data = self._trace.stop()
+                    self.trace_signal.emit(self.trace_data)
+            except Exception:
+                pass
+            try:
+                self._move_logical(0.0, 0.0)
+            except Exception:
+                pass
+            self._phase("pvt_worker_done")
+            self.finished_signal.emit(success, message)
+
+
+
+    """首版连续蛇形：Y 轴直线往返，行尾 X 走一个行距，相机全程连续。
+
+    两轴仍分属 Group2/Group6，没有 XY 组，因此第一版用两个单轴异步运动
+    同步启动完成换行；轨迹为直角换向，不是 XPS XYLineArc 的圆弧。
+    """
+
+    def __init__(self, *args, **kwargs):
+        self.frame_period_ms = float(kwargs.pop("frame_period_ms", 0.0) or 0.0)
+        super().__init__(*args, **kwargs)
+        self.frame_meta: list[dict] = []
+        self.turn_events: list[dict] = []
+
+    def _emit_raw(self, raw, line, direction, segment, t_line0=None):
+        raw_crop = self._crop(raw)
+        if raw_crop is None:
+            return False
+        lx, ly = self._approx_logical_position()
+        host = time.perf_counter()
+        if self.frame_sink is not None:
+            if not self.frame_sink.submit(
+                raw_crop, raw_crop, lx, ly, len(self.frame_meta), host
+            ):
+                return False
+        else:
+            img, raw_tiff = self._prepare_frame(raw)
+            self.update_signal.emit(
+                img, lx, ly, len(self.frame_meta), host, raw_tiff
+            )
+        if self._trace is not None:
+            self._trace.mark_frame(
+                time.monotonic(), self.exposure_s,
+                rec_x=float("nan"), rec_y=float("nan"),
+                cam_epoch=getattr(self.camera, "last_timestamp_s", None),
+                counter=getattr(self.camera, "last_image_counter", None),
+            )
+        idx = len(self.frame_meta)
+        self.frame_meta.append({
+            "idx": idx, "line": int(line), "direction": int(direction),
+            "segment": str(segment), "t": float(host),
+        })
+        if idx % self.preview_every == 0:
+            self.preview_signal.emit(raw_crop, lx, ly, idx, host)
+        return True
+
+class SnakeFlyScanWorker(FlyScanWorker):
+    """实验性软件同步蛇形（保留代码，默认不启用）。"""
+
+    def _start_cross_move(self, target):
+        axis = self._x_axis
+        thread = threading.Thread(
+            target=self.motion.move_to,
+            args=(float(target),),
+            kwargs={"axis": axis},
+            daemon=True,
+        )
+        thread.start()
+        return thread
+
+    def run(self):
+        self._phase("snake_worker_start")
+        success = False
+        message = "连续蛇形扫描未完成"
+        origin = None
+        try:
+            self._origin_phys = {
+                self._x_axis: float(self.motion.get_position(self._x_axis)),
+                self._y_axis: float(self.motion.get_position(self._y_axis)),
+            }
+            origin = (0.0, 0.0)
+            self.camera.set_trigger_mode("continuous")
+            self.camera.set_ex_time(self.exposure_s)
+            if self.frame_period_ms > 0:
+                try:
+                    self.camera.set_frame_period(self.frame_period_ms / 1000.0)
+                except Exception as exc:
+                    self.log_signal.emit(
+                        f"蛇形帧周期设置失败: {exc}", "warning"
+                    )
+            self.camera.flush_image_queue()
+            for _ in range(2):
+                self.camera.read_newest_image()
+            self._phase("snake_camera_ready")
+
+            step = max(1e-6, float(self.scanner.step))
+            if self.fly_axis == 0:
+                line_length = float(self.scanner.scan_range_x)
+                cross_length = float(self.scanner.scan_range_y)
+            else:
+                line_length = float(self.scanner.scan_range_y)
+                cross_length = float(self.scanner.scan_range_x)
+            n_lines = max(1, int(round(cross_length / step)) + 1)
+            if n_lines == 1:
+                cross_positions = [0.0]
+            else:
+                cross_positions = [
+                    -cross_length / 2.0 + k * cross_length / (n_lines - 1)
+                    for k in range(n_lines)
+                ]
+
+            self._apply_fly_speed()
+            try:
+                accel_getter = getattr(self.motion, "axis_accel", None)
+                accel = float(accel_getter(self.fly_axis) or 7.5)
+            except Exception:
+                accel = 7.5
+            self._trace = PositionTraceRecorder(
+                self.motion,
+                axes=(self._x_axis, self._y_axis),
+                fly_axis=self.fly_axis,
+                expected_duration_s=max(
+                    5.0,
+                    n_lines * (line_length / max(1e-4, self.speed_mm_s) + 1.0),
+                ),
+                pixel_size_mm=self.pixel_size_mm,
+            )
+            self._trace.start()
+            cross_axis = self._x_axis
+            fly_phys = self._y_axis if self.fly_axis else self._x_axis
+            fly_inv = self.inv_y if self.fly_axis else self.inv_x
+            cross_inv = self.inv_x if self.fly_axis else self.inv_y
+            prev_cross_v = None
+            try:
+                prev_cross_v = float(self.motion.axis_velocity(cross_axis))
+            except Exception:
+                pass
+            try:
+                cross_v = min(
+                    20.0,
+                    float(self.motion.axis_max_velocity(cross_axis)),
+                )
+                self.motion.set_axis_velocity(cross_axis, cross_v)
+            except Exception:
+                pass
+
+            # 预定位到第一行起点
+            first_start = -line_length / 2.0
+            first_x = cross_positions[0] if self.fly_axis else first_start
+            first_y = first_start if self.fly_axis else cross_positions[0]
+            self._move_logical(first_x, first_y)
+            self._wait_target(first_x, first_y)
+            self._phase("snake_preposition_done")
+
+            line_events = []
+            direction = 1
+            for line in range(n_lines):
+                start = -line_length / 2.0 if direction > 0 else line_length / 2.0
+                end = -start
+                cross = cross_positions[line]
+                self._line_start = start
+                self._line_end = end
+                self._line_cross = cross
+                self._line_direction = direction
+                self._line_t0 = time.monotonic()
+                target = self._origin_phys[fly_phys] + (-1.0 if fly_inv else 1.0) * end
+                t0 = time.perf_counter()
+                mover = self._start_fly_move(target)
+                frame_start = len(self.frame_meta)
+                while self.is_running:
+                    self._emit_raw(
+                        self.camera.read_newest_image(), line + 1,
+                        direction, "straight",
+                    )
+                    if not mover.is_alive():
+                        break
+                    if time.monotonic() - self._line_t0 > (
+                        line_length / max(1e-4, self.speed_mm_s) + 5.0
+                    ):
+                        raise RuntimeError("蛇形直线段超时")
+                mover.join(timeout=3.0)
+                # 行尾补一帧
+                try:
+                    self._emit_raw(
+                        self.camera.read_newest_image(), line + 1,
+                        direction, "straight",
+                    )
+                except Exception:
+                    pass
+                t_done = time.perf_counter()
+                line_events.append({
+                    "line": line + 1, "direction": int(direction),
+                    "cross": float(cross), "frame_start": int(frame_start),
+                    "frame_end": int(len(self.frame_meta) - 1),
+                    "frame_count": int(len(self.frame_meta) - frame_start),
+                    "t_move_start": float(t0), "t_motion_done": float(t_done),
+                })
+                self.log_signal.emit(
+                    f"蛇形行 {line + 1}: {line_events[-1]['frame_count']} 帧，"
+                    f"运动 {((t_done - t0) * 1e3):.1f} ms",
+                    "info",
+                )
+
+                if line == n_lines - 1:
+                    break
+                # 行尾换行：X 单轴走行距，相机继续取帧
+                next_cross = cross_positions[line + 1]
+                t_turn0 = time.perf_counter()
+                cross_target = (
+                    self._origin_phys[cross_axis]
+                    + (-1.0 if cross_inv else 1.0) * next_cross
+                )
+                cross_mover = self._start_cross_move(cross_target)
+                turn_frames = 0
+                while self.is_running and cross_mover.is_alive():
+                    self._emit_raw(
+                        self.camera.read_newest_image(), line + 1,
+                        direction, "turn",
+                    )
+                    turn_frames += 1
+                cross_mover.join(timeout=3.0)
+                for _ in range(2):
+                    try:
+                        self._emit_raw(
+                            self.camera.read_newest_image(), line + 1,
+                            direction, "turn",
+                        )
+                        turn_frames += 1
+                    except Exception:
+                        break
+                self.turn_events.append({
+                    "after_line": line + 1,
+                    "frame_count": int(turn_frames),
+                    "t_start": float(t_turn0),
+                    "t_done": float(time.perf_counter()),
+                })
+                self.line_events = line_events
+                direction = -direction
+
+            self.line_events = line_events
+            self._phase("snake_lines_done")
+            if prev_cross_v is not None:
+                try:
+                    self.motion.set_axis_velocity(cross_axis, prev_cross_v)
+                except Exception:
+                    pass
+            success = True
+            message = f"连续蛇形完成，共 {len(self.frame_meta)} 帧"
+        except Exception as exc:
+            message = str(exc)
+        finally:
+            self._abort_fly_axis()
+            self._restore_fly_speed()
+            if origin is not None:
+                try:
+                    self._move_logical(0.0, 0.0)
+                except Exception:
+                    pass
+            if self._trace is not None:
+                try:
+                    self.trace_data = self._trace.stop()
+                    self._phase("snake_trace_stopped")
+                    self.trace_signal.emit(self.trace_data)
+                except Exception:
+                    self.trace_data = None
+            self._phase("snake_worker_done")
+            self.finished_signal.emit(success, message)
+
+
+
 class InteractiveImageView(QGraphicsView):
     mouse_hover_signal = pyqtSignal(int, int, int)
 
@@ -2261,6 +2700,9 @@ class LogicWindow(ModernUI):
             QMessageBox.warning(self, "轴组选择", "请先选择 X/Y 两个轴组。")
             return None
         if x_name == y_name:
+            if x_name == "GroupTraj":
+                # 同一个 MultipleAxes 组内包含 X/Y 两个 positioner
+                return ["GroupTraj"]
             QMessageBox.warning(
                 self,
                 "轴组选择",
@@ -2283,7 +2725,10 @@ class LogicWindow(ModernUI):
             groups = self._stage_axis_groups()
             if groups is None:
                 return
-            self.log_info(f"轴组映射: X={groups[0]}, Y={groups[1]}")
+            if len(groups) == 1:
+                self.log_info(f"轴组映射: {groups[0]}（组内 X/Y 双轴）")
+            else:
+                self.log_info(f"轴组映射: X={groups[0]}, Y={groups[1]}")
             self.combo_axis_x.setEnabled(False)
             self.combo_axis_y.setEnabled(False)
         self.log_info(f"正在连接位移台: {stage_name}...")
@@ -3419,7 +3864,23 @@ class LogicWindow(ModernUI):
             return
         self.start_scan(force_fly=True)
 
+    def _phase_mark(self, name):
+        try:
+            marks = getattr(self, "_phase_marks", None)
+            if marks is None:
+                marks = []
+                self._phase_marks = marks
+            marks.append({
+                "phase": str(name),
+                "t": float(time.perf_counter()),
+                "thread": threading.current_thread().name,
+            })
+        except Exception:
+            pass
+
     def start_scan(self, force_fly=False, *args):
+        self._phase_marks = []
+        self._phase_mark("request_start")
         # “自动扫描”页的采集始终按逐点扫描执行；飞扫由飞扫页按钮触发
         if not self._stage_can_move():
             return
@@ -3511,6 +3972,7 @@ class LogicWindow(ModernUI):
         self._scan_dark_source = "none"
         self._scan_dark_tiff = ""
         dark_msg = QMessageBox(self)
+        self._phase_mark("dark_dialog_open")
         dark_msg.setWindowTitle("暗场检查")
         if self.dark_frame is None:
             dark_msg.setText("尚未采集暗场，是否现在采集？")
@@ -3526,8 +3988,11 @@ class LogicWindow(ModernUI):
             btn_no.setText("No (已禁用)")
 
         dark_result = dark_msg.exec()
+        self._phase_mark("dark_dialog_closed")
         if dark_result == QMessageBox.StandardButton.Yes:
+            self._phase_mark("dark_capture_start")
             img_dark = self._read_fresh_camera_frame()
+            self._phase_mark("dark_capture_end")
             if img_dark is None:
                 self.log_error("暗场采集失败：无法获取图像")
                 self.btn_cap.setEnabled(True)
@@ -3575,6 +4040,7 @@ class LogicWindow(ModernUI):
             self.btn_cap.setEnabled(True)
             self.btn_cap.setText("🔴 采集")
             return
+        self._phase_mark("scan_target_ready")
         self._save_dark_tiff()
 
         self.current_scan_h5_name = "scandata.h5"
@@ -3609,6 +4075,7 @@ class LogicWindow(ModernUI):
             self._scan_writer = _ScanFrameWriter(self)
             self._scan_writer.start()
             self._tiff_writer = _AsyncTiffWriter()
+            self._phase_mark("writer_threads_started")
         else:
             self._scan_writer = None
             self._tiff_writer = _AsyncTiffWriter()
@@ -3645,7 +4112,9 @@ class LogicWindow(ModernUI):
 
         # === 【修改】 实例化 Worker 时传入参数 ===
         if fly_mode:
-            self.worker = FlyScanWorker(
+            worker_cls = PVTFlyScanWorker if fly_settings.get("pvt") else FlyScanWorker
+            self._fly_path_mode = "pvt" if fly_settings.get("pvt") else "raster"
+            self.worker = worker_cls(
                 camera=self.camera,
                 motion=self.motion,
                 scanner=self.scanner,
@@ -3684,6 +4153,7 @@ class LogicWindow(ModernUI):
             return
         try:
             self.worker.start()
+            self._phase_mark("worker_started")
         except Exception as e:
             self._restore_live_preview_after_scan()
             self.btn_cap.setEnabled(True)
@@ -3802,8 +4272,13 @@ class LogicWindow(ModernUI):
                         inv_y = -1.0 if getattr(worker, "inv_y", False) else 1.0
                         lx = (stage_x - ox) * inv_x
                         ly = (stage_y - oy) * inv_y
-                        lx = lx - lx[0]
-                        ly = ly - ly[0]
+                        lx = lx - (lx[np.isfinite(lx)][0] if np.isfinite(lx).any() else 0.0)
+                        ly = ly - (ly[np.isfinite(ly)][0] if np.isfinite(ly).any() else 0.0)
+                        for arr in (lx, ly):
+                            good = np.isfinite(arr)
+                            if not good.all() and good.any():
+                                idx = np.arange(arr.size)
+                                arr[~good] = np.interp(idx[~good], idx[good], arr[good])
                         end = min(total_frames, base + lx.size)
                         if end > base:
                             f["x"][base:end] = lx[: end - base]
@@ -4490,9 +4965,81 @@ class LogicWindow(ModernUI):
         if getattr(self, "_scan_is_fly", False):
             self._update_fly_actual(cur_x, cur_y)
 
+    def _write_phase_timeline(self):
+        try:
+            path = os.path.join(self.save_dir, self.current_scan_h5_name)
+            if not os.path.exists(path):
+                return
+            marks = list(getattr(self, "_phase_marks", []))
+            if not marks:
+                return
+            t0 = marks[0]["t"]
+            payload = {
+                "t0_perf_counter": t0,
+                "marks": [
+                    {
+                        "phase": m["phase"],
+                        "ms": (m["t"] - t0) * 1e3,
+                        "thread": m.get("thread", ""),
+                    }
+                    for m in marks
+                ],
+                "line_events": list(
+                    getattr(getattr(self, "worker", None), "line_events", []) or []
+                ),
+                "worker_phase_events": list(
+                    getattr(getattr(self, "worker", None), "phase_events", []) or []
+                ),
+            }
+            with h5py.File(path, "r+") as f:
+                f.attrs["phase_timeline_json"] = json.dumps(
+                    payload, ensure_ascii=False
+                )
+        except Exception as exc:
+            self.log_warning(f"写阶段时间线失败: {exc}")
+
+    def _write_frame_labels(self):
+        """蛇形/直线帧标签：/line_id、/segment_type、/scan_direction。"""
+        try:
+            worker = getattr(self, "worker", None)
+            meta = getattr(worker, "frame_meta", None)
+            if not meta:
+                return
+            path = os.path.join(self.save_dir, self.current_scan_h5_name)
+            if not os.path.exists(path):
+                return
+            with h5py.File(path, "r+") as f:
+                n = int(f["data"].shape[0])
+                m = min(n, len(meta))
+                line_id = np.zeros(n, dtype=np.int16)
+                seg_type = np.zeros(n, dtype=np.int8)  # 0=直线 1=掉头
+                direction = np.zeros(n, dtype=np.int8)
+                for k in range(m):
+                    item = meta[k]
+                    line_id[k] = int(item.get("line", 0))
+                    seg_type[k] = 1 if item.get("segment") == "turn" else 0
+                    direction[k] = int(item.get("direction", 0))
+                for name, values in (
+                    ("line_id", line_id),
+                    ("segment_type", seg_type),
+                    ("scan_direction", direction),
+                ):
+                    if name in f:
+                        del f[name]
+                    f.create_dataset(name, data=values)
+                f.attrs["segment_type_legend"] = "0=straight,1=turn"
+                f.attrs["fly_path_mode"] = str(
+                    getattr(self, "_fly_path_mode", "raster")
+                )
+        except Exception as exc:
+            self.log_warning(f"写帧标签失败: {exc}")
+
     def _scan_finished(self, success, message):
+        self._phase_mark("worker_finished")
         # 先排空写盘队列，后续轨迹/收尾按完整帧数处理
         self._close_scan_writer()
+        self._phase_mark("writer_closed")
+        self._write_frame_labels()
         try:
             worker = getattr(self, "worker", None)
             events = getattr(worker, "line_events", None)
@@ -4526,10 +5073,14 @@ class LogicWindow(ModernUI):
                 getattr(getattr(self, "worker", None), "_origin_phys", None),
                 max_frames=self._committed_frames(),
             )
+            self._phase_mark("trace_written")
 
         # 收尾：先等写盘线程把队列排空，再核对节点与长度
         self._close_scan_writer()
         result = self._finalize_scan_h5(success, message)
+        self._phase_mark("h5_finalized")
+        self._write_phase_timeline()
+        self._phase_mark("data_available")
         written = int(result.get("frames", 0))
         status = result.get("status")
         if status == "completed":
@@ -5470,6 +6021,10 @@ class LogicWindow(ModernUI):
             "exposure_ms": float(self.spin_fly_exposure.value()),
             "blur_px": float(self.spin_fly_blur.value()),
             "spacing_mm": float(self.spin_fly_spacing.value()),
+            "pvt": bool(
+                getattr(self, "combo_fly_path", None) is not None
+                and self.combo_fly_path.currentIndex() == 1
+            ),
             "frame_period_ms": float(self._fly_frame_period() * 1000.0),
             "pixel_size_mm": max(1e-6, float(self.spin_fly_pixel.value()) / 1000.0),
         }
@@ -5636,6 +6191,40 @@ class LogicWindow(ModernUI):
         if plan is None:
             return None
         line_length = float(plan["line_length"])
+        # 控制器 PVT：预计轨迹必须画整条连续轨迹（含掉头段），
+        # 不能再用逐行折线点，否则蓝线和实际红点对不上。
+        if (
+            getattr(self, "combo_fly_path", None) is not None
+            and self.combo_fly_path.currentIndex() == 1
+            and len(plan["positions"]) >= 2
+        ):
+            try:
+                cross_length = float(plan["cross_length"])
+                step = max(
+                    1e-6,
+                    cross_length / max(1, len(plan["positions"]) - 1),
+                )
+                traj = generate_flyscan(
+                    vx=max(1e-4, float(self.spin_fly_speed.value())),
+                    vy=2.5, ax=450.0, ay=7.5,
+                    dx=line_length, dy=step,
+                    rows=len(plan["positions"]), dt=0.002,
+                )
+                fast = np.asarray(traj["x"], float)
+                slow = np.asarray(traj["y"], float)
+                if plan["axis"] == 0:
+                    px = fast - line_length / 2.0
+                    py = slow - cross_length / 2.0
+                else:
+                    px = slow - cross_length / 2.0
+                    py = fast - line_length / 2.0
+                points = np.column_stack([px, py])
+                if len(points) > 1500:
+                    idx = np.linspace(0, len(points) - 1, 1500).astype(int)
+                    points = points[idx]
+                return points
+            except Exception:
+                pass
         if samples_per_line is None:
             samples_per_line = int(getattr(self, "_fly_per_line", 0) or 24)
         samples_per_line = max(2, min(int(samples_per_line), 500))
