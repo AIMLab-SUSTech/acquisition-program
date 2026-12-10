@@ -172,9 +172,11 @@ class ModernUI(QMainWindow):
         self.setup_hardware_tab() 
         self.setup_scan_tab() 
         self.setup_fly_tab()
+        self.setup_laser_tab()
         self.tabs.addTab(self.tab_hardware, "硬件控制")
         self.tabs.addTab(self.tab_scan, "自动扫描")
         self.tabs.addTab(self.tab_fly, "飞行扫描")
+        self.tabs.addTab(self.tab_laser, "激光器")
         # 按表单的实际最小宽度确定右侧栏，避免关闭横向滚动后裁掉最右侧控件。
         content_width = max(
             self.tab_hardware.widget().minimumSizeHint().width(),
@@ -410,6 +412,57 @@ class ModernUI(QMainWindow):
         self.lbl_scan_preview.setStyleSheet("border: 1px dashed #aaa; background: #f9f9f9;")
         form.addRow(self.lbl_scan_preview); g_scan.setLayout(form); layout.addWidget(g_scan)
         layout.addStretch()
+
+    def setup_laser_tab(self):
+        """YSL SC-5-FC 激光器：串口连接、开关光、功率、状态。"""
+        self.tab_laser = QScrollArea(); self.tab_laser.setWidgetResizable(True)
+        self.tab_laser.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget(); self.tab_laser.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setSpacing(10); layout.setContentsMargins(10, 10, 10, 10)
+
+        g_conn = QGroupBox("激光器连接")
+        f = QFormLayout(g_conn)
+        self.combo_laser_port = self.mk_combo([])
+        self.btn_laser_refresh = QPushButton("刷新")
+        self.btn_laser_connect = QPushButton("连接")
+        self.btn_laser_disconnect = QPushButton("断开")
+        self.btn_laser_disconnect.setEnabled(False)
+        row = QHBoxLayout(); row.addWidget(self.combo_laser_port, 1)
+        row.addWidget(self.btn_laser_refresh); row.addWidget(self.btn_laser_connect)
+        row.addWidget(self.btn_laser_disconnect)
+        f.addRow("串口:", row)
+        self.lbl_laser_status = QLabel("未连接")
+        self.lbl_laser_status.setWordWrap(True)
+        f.addRow("状态:", self.lbl_laser_status)
+        layout.addWidget(g_conn)
+
+        g_power = QGroupBox("功率 / 开关")
+        f2 = QFormLayout(g_power)
+        self.spin_laser_power = QDoubleSpinBox()
+        self.spin_laser_power.setRange(0, 100)
+        self.spin_laser_power.setDecimals(0)
+        self.spin_laser_power.setValue(0)
+        self.spin_laser_power.setSuffix(" %")
+        self.spin_laser_power.setKeyboardTracking(False)
+        self.btn_laser_set_power = QPushButton("设置功率")
+        row2 = QHBoxLayout(); row2.addWidget(self.spin_laser_power, 1)
+        row2.addWidget(self.btn_laser_set_power)
+        f2.addRow("功率:", row2)
+        self.btn_laser_on = QPushButton("开光")
+        self.btn_laser_off = QPushButton("关光")
+        self.btn_laser_error = QPushButton("故障查询")
+        row3 = QHBoxLayout(); row3.addWidget(self.btn_laser_on)
+        row3.addWidget(self.btn_laser_off); row3.addWidget(self.btn_laser_error)
+        f2.addRow("", row3)
+        tip = QLabel(
+            "安全：开光前确认 Interlock 已拧紧、输出端固定、无镜面反射；"
+            "功率按 0→30→50→80→100% 逐级设置。采集程序不自动开光。"
+        )
+        tip.setWordWrap(True); tip.setStyleSheet("color:#a33;")
+        f2.addRow("", tip)
+        layout.addWidget(g_power)
+        layout.addStretch(1)
 
     def setup_fly_tab(self):
         """飞行扫描参数：两种模式互相推算速度/曝光/模糊像素。"""

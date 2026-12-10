@@ -1,5 +1,24 @@
 # 变更记录
 
+## v1.4.23
+
+新增 YSL SC-5-FC 激光器控制模块。
+
+### 变化
+
+- 新“激光器”页：串口刷新/连接/断开、状态、功率、开光/关光、故障查询；
+- `laser_controller.py` 直接走 USB-Serial，不依赖厂家上位机常驻；
+- 开光前二次确认；关光前先功率降 0%；
+- 采集程序不自动开光/关光；
+- 安装包放到 `acquisition_app\tools\YSL_SC5_Controller`，驱动在 `driver\ser2pl.inf`；
+- 时间解锁工具 STC-ISP 放到 `tools\STC_ISP`，未自动运行/下载固件。
+
+### 硬件前提
+
+设备管理器当前是 `USB-Serial Controller (VID_067B&PID_2303) Error`，
+需要管理员运行 `tools\安装激光器USB驱动_管理员运行.bat` 安装 Prolific 驱动，
+出现 `Prolific USB-to-Serial Comm Port (COMx)` 后软件才能连接。
+
 ## v1.4.22
 
 接入 XPS `GroupTraj`（MultipleAxes）整条 PVT 轨迹飞扫。

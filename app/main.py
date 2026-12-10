@@ -23,6 +23,7 @@ from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QThread, QElapsedTimer
 from UI import ModernUI
 from position_trace import PositionTraceRecorder
 from pvt_trajectory import generate_flyscan
+from laser_controller import LaserController, LaserError
 from version import APP_VERSION, SOFTWARE_NAME
 
 # 不依赖启动程序时的当前工作目录。
@@ -1762,6 +1763,7 @@ class LogicWindow(ModernUI):
         # --- 2. 内部变量 ---
         self.camera = None
         self.motion = None
+        self.laser = None
         self.motion_initializing = False
         self.stage_init_thread = None
         self.zero_stage_x = None
@@ -1854,6 +1856,16 @@ class LogicWindow(ModernUI):
         self.btn_disconnect_stage.clicked.connect(self.disconnect_motion)
         self.btn_initialize_stage.clicked.connect(self.start_stage_initialization)
         self.stage_widget.setEnabled(False)
+
+        # 激光器（YSL SC-5-FC）
+        self.btn_laser_refresh.clicked.connect(self.refresh_laser_ports)
+        self.btn_laser_connect.clicked.connect(self.connect_laser)
+        self.btn_laser_disconnect.clicked.connect(self.disconnect_laser)
+        self.btn_laser_set_power.clicked.connect(self.set_laser_power)
+        self.btn_laser_on.clicked.connect(self.laser_on)
+        self.btn_laser_off.clicked.connect(self.laser_off)
+        self.btn_laser_error.clicked.connect(self.query_laser_error)
+        self.refresh_laser_ports()
         
         self.btn_live.clicked.connect(self.toggle_live)
         self.btn_cap.clicked.connect(self.start_scan)
@@ -2710,6 +2722,108 @@ class LogicWindow(ModernUI):
             )
             return None
         return [x_name, y_name]
+
+    # ---------------- 激光器 YSL SC-5-FC ----------------
+    def refresh_laser_ports(self):
+        try:
+            ports = LaserController.ports()
+        except Exception as exc:
+            ports = []
+            self.log_warning(f"枚举串口失败: {exc}")
+        self.combo_laser_port.clear()
+        self.combo_laser_port.addItems(ports)
+        if not ports:
+            self.lbl_laser_status.setText("未发现串口（请先安装 USB-Serial 驱动）")
+
+    def _laser_status_text(self):
+        if self.laser is None:
+            return "未连接"
+        return (
+            f"{self.laser.info or 'SC-5'} | 状态: {self.laser.state} | "
+            f"功率: {self.laser.power}% | 故障码: {self.laser.error}"
+        )
+
+    def connect_laser(self):
+        if self.laser is not None:
+            return
+        port = self.combo_laser_port.currentText().strip()
+        if not port:
+            QMessageBox.warning(self, "激光器", "没有可用串口；请安装驱动并插好 USB。")
+            return
+        try:
+            self.laser = LaserController()
+            self.laser.connect(port)
+            self.lbl_laser_status.setText(self._laser_status_text())
+            self.btn_laser_connect.setEnabled(False)
+            self.btn_laser_disconnect.setEnabled(True)
+            self.log_success(f"激光器已连接: {port}")
+        except Exception as exc:
+            self.laser = None
+            self.log_error(f"激光器连接失败: {exc}")
+            QMessageBox.critical(self, "激光器连接失败", str(exc))
+
+    def disconnect_laser(self):
+        if self.laser is not None:
+            try:
+                self.laser.close()
+            except Exception:
+                pass
+        self.laser = None
+        self.btn_laser_connect.setEnabled(True)
+        self.btn_laser_disconnect.setEnabled(False)
+        self.lbl_laser_status.setText("未连接")
+
+    def set_laser_power(self):
+        if self.laser is None:
+            self.log_warning("激光器未连接")
+            return
+        try:
+            pct = self.laser.set_power(self.spin_laser_power.value())
+            self.lbl_laser_status.setText(self._laser_status_text())
+            self.log_info(f"激光器功率设为 {pct}%（已下发“功率设置”）")
+        except Exception as exc:
+            self.log_error(f"设置激光功率失败: {exc}")
+
+    def laser_on(self):
+        if self.laser is None:
+            self.log_warning("激光器未连接")
+            return
+        ans = QMessageBox.question(
+            self, "开光确认",
+            "确认 Interlock 已拧紧、输出端固定、光路无镜面反射？\n是否开光？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            ok = self.laser.laser_on()
+            self.lbl_laser_status.setText(self._laser_status_text())
+            self.log_success("激光器已开光" if ok else "开光命令已发，状态未确认")
+        except Exception as exc:
+            self.log_error(f"开光失败: {exc}")
+
+    def laser_off(self):
+        if self.laser is None:
+            return
+        try:
+            # 先降到 0%，再关光
+            self.laser.set_power(0)
+            ok = self.laser.laser_off()
+            self.lbl_laser_status.setText(self._laser_status_text())
+            self.log_success("激光器已关光" if ok else "关光命令已发，状态未确认")
+        except Exception as exc:
+            self.log_error(f"关光失败: {exc}")
+
+    def query_laser_error(self):
+        if self.laser is None:
+            return
+        try:
+            err = self.laser.get_error()
+            self.lbl_laser_status.setText(self._laser_status_text())
+            self.log_info(f"激光器故障码: {err}")
+        except Exception as exc:
+            self.log_error(f"查询激光器故障失败: {exc}")
 
     def start_init_motion(self):
         if self.motion is not None:
