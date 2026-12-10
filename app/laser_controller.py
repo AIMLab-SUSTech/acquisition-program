@@ -147,7 +147,7 @@ class LaserController:
                     self.error = int(data)
             if len(f) > 5 and f[2] == 0x53:  # "SC-5..." 文本
                 try:
-                    self.info = f[3:-1].decode("ascii", "ignore").strip()
+                    self.info = f[2:-1].decode("ascii", "ignore").strip()
                 except Exception:
                     pass
 
