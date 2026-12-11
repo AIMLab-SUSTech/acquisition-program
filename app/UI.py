@@ -173,10 +173,12 @@ class ModernUI(QMainWindow):
         self.setup_scan_tab() 
         self.setup_fly_tab()
         self.setup_laser_tab()
+        self.setup_shutter_tab()
         self.tabs.addTab(self.tab_hardware, "硬件控制")
         self.tabs.addTab(self.tab_scan, "自动扫描")
         self.tabs.addTab(self.tab_fly, "飞行扫描")
         self.tabs.addTab(self.tab_laser, "激光器")
+        self.tabs.addTab(self.tab_shutter, "快门")
         # 按表单的实际最小宽度确定右侧栏，避免关闭横向滚动后裁掉最右侧控件。
         content_width = max(
             self.tab_hardware.widget().minimumSizeHint().width(),
@@ -465,6 +467,53 @@ class ModernUI(QMainWindow):
         tip.setWordWrap(True); tip.setStyleSheet("color:#a33;")
         f2.addRow("", tip)
         layout.addWidget(g_power)
+        layout.addStretch(1)
+
+    def setup_shutter_tab(self):
+        """大恒 GCI-73M 快门：RS232 单字节控制。"""
+        self.tab_shutter = QScrollArea(); self.tab_shutter.setWidgetResizable(True)
+        self.tab_shutter.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget(); self.tab_shutter.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setSpacing(10); layout.setContentsMargins(10, 10, 10, 10)
+
+        g_conn = QGroupBox("快门连接（RS232）")
+        f = QFormLayout(g_conn)
+        self.combo_shutter_port = self.mk_combo([])
+        self.btn_shutter_refresh = QPushButton("刷新")
+        self.btn_shutter_connect = QPushButton("连接")
+        self.btn_shutter_disconnect = QPushButton("断开")
+        self.btn_shutter_disconnect.setEnabled(False)
+        row = QHBoxLayout(); row.addWidget(self.combo_shutter_port, 1)
+        row.addWidget(self.btn_shutter_refresh)
+        row.addWidget(self.btn_shutter_connect)
+        row.addWidget(self.btn_shutter_disconnect)
+        f.addRow("串口:", row)
+        self.lbl_shutter_status = QLabel("未连接")
+        self.lbl_shutter_status.setWordWrap(True)
+        f.addRow("状态:", self.lbl_shutter_status)
+        layout.addWidget(g_conn)
+
+        g_ctrl = QGroupBox("快门控制")
+        f2 = QFormLayout(g_ctrl)
+        self.btn_shutter_close = QPushButton("全关")
+        self.btn_shutter_open_all = QPushButton("全开")
+        row2 = QHBoxLayout(); row2.addWidget(self.btn_shutter_close)
+        row2.addWidget(self.btn_shutter_open_all)
+        f2.addRow("", row2)
+        self.btn_shutter_open1 = QPushButton("开快门 I")
+        self.btn_shutter_open2 = QPushButton("开快门 II")
+        self.btn_shutter_open3 = QPushButton("开快门 III")
+        row3 = QHBoxLayout(); row3.addWidget(self.btn_shutter_open1)
+        row3.addWidget(self.btn_shutter_open2); row3.addWidget(self.btn_shutter_open3)
+        f2.addRow("", row3)
+        tip = QLabel(
+            "安全：开快门会放行光路。开之前确认激光已关闭或已做好防护。"
+            "连接时默认先执行“全关”。"
+        )
+        tip.setWordWrap(True); tip.setStyleSheet("color:#a33;")
+        f2.addRow("", tip)
+        layout.addWidget(g_ctrl)
         layout.addStretch(1)
 
     def setup_fly_tab(self):

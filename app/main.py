@@ -24,6 +24,7 @@ from UI import ModernUI
 from position_trace import PositionTraceRecorder
 from pvt_trajectory import generate_flyscan
 from laser_controller import LaserController, LaserError
+from shutter_controller import ShutterController, ShutterError
 from version import APP_VERSION, SOFTWARE_NAME
 
 # 不依赖启动程序时的当前工作目录。
@@ -1794,6 +1795,7 @@ class LogicWindow(ModernUI):
         self.camera = None
         self.motion = None
         self.laser = None
+        self.shutter = None
         self.motion_initializing = False
         self.stage_init_thread = None
         self.zero_stage_x = None
@@ -1896,6 +1898,17 @@ class LogicWindow(ModernUI):
         self.btn_laser_off.clicked.connect(self.laser_off)
         self.btn_laser_error.clicked.connect(self.query_laser_error)
         self.refresh_laser_ports()
+
+        # 大恒 GCI-73M 快门（RS232）
+        self.btn_shutter_refresh.clicked.connect(self.refresh_shutter_ports)
+        self.btn_shutter_connect.clicked.connect(self.connect_shutter)
+        self.btn_shutter_disconnect.clicked.connect(self.disconnect_shutter)
+        self.btn_shutter_close.clicked.connect(self.shutter_close_all)
+        self.btn_shutter_open_all.clicked.connect(lambda: self.shutter_open(0))
+        self.btn_shutter_open1.clicked.connect(lambda: self.shutter_open(1))
+        self.btn_shutter_open2.clicked.connect(lambda: self.shutter_open(2))
+        self.btn_shutter_open3.clicked.connect(lambda: self.shutter_open(3))
+        self.refresh_shutter_ports()
         
         self.btn_live.clicked.connect(self.toggle_live)
         self.btn_cap.clicked.connect(self.start_scan)
@@ -2855,6 +2868,90 @@ class LogicWindow(ModernUI):
             self.log_info(f"激光器故障码: {err}")
         except Exception as exc:
             self.log_error(f"查询激光器故障失败: {exc}")
+
+    # ---------------- 大恒 GCI-73M 快门 ----------------
+    def refresh_shutter_ports(self):
+        try:
+            ports = ShutterController.ports()
+        except Exception as exc:
+            ports = []
+            self.log_warning(f"枚举快门串口失败: {exc}")
+        current = self.combo_shutter_port.currentText()
+        self.combo_shutter_port.clear()
+        self.combo_shutter_port.addItems(ports)
+        if current in ports:
+            self.combo_shutter_port.setCurrentText(current)
+        if not ports:
+            self.lbl_shutter_status.setText("未发现串口")
+
+    def _shutter_status_text(self):
+        if self.shutter is None:
+            return "未连接"
+        return f"已连接 | {self.shutter.state_text()}"
+
+    def connect_shutter(self):
+        if self.shutter is not None:
+            return
+        port = self.combo_shutter_port.currentText().strip()
+        if not port:
+            QMessageBox.warning(self, "快门", "没有可用串口。")
+            return
+        try:
+            self.shutter = ShutterController()
+            self.shutter.connect(port)
+            self.lbl_shutter_status.setText(self._shutter_status_text())
+            self.btn_shutter_connect.setEnabled(False)
+            self.btn_shutter_disconnect.setEnabled(True)
+            self.log_success(f"快门已连接: {port}（已执行全关）")
+        except Exception as exc:
+            self.shutter = None
+            self.log_error(f"快门连接失败: {exc}")
+            QMessageBox.critical(self, "快门连接失败", str(exc))
+
+    def disconnect_shutter(self):
+        if self.shutter is not None:
+            try:
+                self.shutter.close()
+            except Exception:
+                pass
+        self.shutter = None
+        self.btn_shutter_connect.setEnabled(True)
+        self.btn_shutter_disconnect.setEnabled(False)
+        self.lbl_shutter_status.setText("未连接")
+
+    def shutter_close_all(self):
+        if self.shutter is None:
+            self.log_warning("快门未连接")
+            return
+        try:
+            self.shutter.close_all()
+            self.lbl_shutter_status.setText(self._shutter_status_text())
+            self.log_success("快门已全关")
+        except Exception as exc:
+            self.log_error(f"快门全关失败: {exc}")
+
+    def shutter_open(self, channel: int):
+        if self.shutter is None:
+            self.log_warning("快门未连接")
+            return
+        name = "全开" if channel == 0 else f"快门 {channel}"
+        ans = QMessageBox.question(
+            self, "开快门确认",
+            f"确认激光已关闭或光路已做好防护？\n是否执行“{name}”？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if channel == 0:
+                self.shutter.open_all()
+            else:
+                self.shutter.open_channel(channel)
+            self.lbl_shutter_status.setText(self._shutter_status_text())
+            self.log_success(f"快门执行: {name}")
+        except Exception as exc:
+            self.log_error(f"快门操作失败: {exc}")
 
     def start_init_motion(self):
         if self.motion is not None:
