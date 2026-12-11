@@ -488,19 +488,49 @@ class ScanWorker(QThread):
         if not hasattr(self.motion, 'get_position'):
             raise RuntimeError("位移台不支持位置反馈，无法确认移动完成")
 
-        tolerance_x = min(0.010, max(0.001, abs(dx) * 0.02))
-        tolerance_y = min(0.010, max(0.001, abs(dy) * 0.02))
+        # GroupTraj 的 GroupMoveAbsolute 本身会阻塞到控制器运动完成；
+        # 多轴组停位会有约 10–20 µm 的静态偏差，不能用单轴 5–10 µm 判据。
+        multi_group = bool(getattr(self.motion, "_multi_group_axes", None))
+        cap = 0.05 if multi_group else 0.010
+        tolerance_x = min(cap, max(0.001, abs(dx) * 0.02))
+        tolerance_y = min(cap, max(0.001, abs(dy) * 0.02))
         deadline = time.monotonic() + timeout
         consecutive_reached = 0
         cur_x = cur_y = 0.0
+        last_pos = None
+        stable_count = 0
 
         while self.is_running or allow_stopped:
             cur_x = float(self.motion.get_position(0))
             cur_y = float(self.motion.get_position(1))
+            if last_pos is not None:
+                if (abs(cur_x - last_pos[0]) <= 0.0005
+                        and abs(cur_y - last_pos[1]) <= 0.0005):
+                    stable_count += 1
+                else:
+                    stable_count = 0
+            last_pos = (cur_x, cur_y)
+
             reached = (
                 abs(cur_x - target_x) <= tolerance_x
                 and abs(cur_y - target_y) <= tolerance_y
             )
+
+            # 多轴组：GroupMoveAbsolute 已阻塞到运动完成，再读控制器 setpoint。
+            # 编码器静态偏差（约 10–20 µm）不应被误判为“未到位”。
+            if multi_group and stable_count >= 2:
+                try:
+                    group = self.motion.axis_group(0)
+                    ret = self.motion.xps._xps.GroupPositionSetpointGet(
+                        self.motion.xps._sid, group, 2
+                    )
+                    if ret[0] == 0:
+                        sp_x, sp_y = float(ret[1]), float(ret[2])
+                        if (abs(sp_x - target_x) <= 1e-3
+                                and abs(sp_y - target_y) <= 1e-3):
+                            return cur_x, cur_y
+                except Exception:
+                    pass
 
             if reached:
                 consecutive_reached += 1
