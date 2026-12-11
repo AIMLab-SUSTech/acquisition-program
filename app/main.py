@@ -1328,7 +1328,25 @@ class PVTFlyScanWorker(FlyScanWorker):
 
             self.camera.set_trigger_mode("continuous")
             self.camera.set_ex_time(self.exposure_s)
-            self.camera.set_frame_period(0.01043)
+            # 使用界面当前帧周期；旧代码写死 10.43 ms，在 1024 ROI /
+            # 当前读出模式下低于相机最短帧周期，会报 FrameRate 错误 6。
+            period_s = (
+                self.frame_period_ms / 1000.0
+                if self.frame_period_ms > 0
+                else float(self.camera.get_frame_period())
+            )
+            try:
+                min_period = float(self.camera.get_min_frame_period())
+            except Exception:
+                min_period = 0.0
+            if min_period > 0:
+                period_s = max(period_s, min_period)
+            self.camera.set_frame_period(period_s)
+            self.log_signal.emit(
+                f"PVT 相机帧周期: {period_s * 1e3:.2f} ms "
+                f"（最短 {min_period * 1e3:.2f} ms）",
+                "info",
+            )
             self.camera.flush_image_queue()
             self.camera.read_newest_image()
             self.camera.read_newest_image()
