@@ -491,10 +491,14 @@ class ScanWorker(QThread):
 
         # GroupTraj 的 GroupMoveAbsolute 本身会阻塞到控制器运动完成；
         # 多轴组停位会有约 10–20 µm 的静态偏差，不能用单轴 5–10 µm 判据。
+        # 注意：某一轴增量为 0 时不能把容差压到 1 µm（点扫常是单轴步进），
+        # 用本次移动的最大跨度统一算容差。
         multi_group = bool(getattr(self.motion, "_multi_group_axes", None))
         cap = 0.05 if multi_group else 0.010
-        tolerance_x = min(cap, max(0.001, abs(dx) * 0.02))
-        tolerance_y = min(cap, max(0.001, abs(dy) * 0.02))
+        floor = 0.020 if multi_group else 0.005
+        move_span = max(abs(dx), abs(dy))
+        tolerance = min(cap, max(floor, move_span * 0.02))
+        tolerance_x = tolerance_y = tolerance
         deadline = time.monotonic() + timeout
         consecutive_reached = 0
         cur_x = cur_y = 0.0
