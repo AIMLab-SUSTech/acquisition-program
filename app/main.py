@@ -481,15 +481,15 @@ class ScanWorker(QThread):
         target_y,
         dx,
         dy,
-        timeout=10.0,
+        timeout=15.0,
         allow_stopped=False,
     ):
         """轮询位置反馈，连续两次到位后立即返回实际坐标。"""
         if not hasattr(self.motion, 'get_position'):
             raise RuntimeError("位移台不支持位置反馈，无法确认移动完成")
 
-        tolerance_x = min(0.005, max(0.0005, abs(dx) * 0.02))
-        tolerance_y = min(0.005, max(0.0005, abs(dy) * 0.02))
+        tolerance_x = min(0.010, max(0.001, abs(dx) * 0.02))
+        tolerance_y = min(0.010, max(0.001, abs(dy) * 0.02))
         deadline = time.monotonic() + timeout
         consecutive_reached = 0
         cur_x = cur_y = 0.0
@@ -1872,6 +1872,7 @@ class LogicWindow(ModernUI):
         self.btn_fly_scan.clicked.connect(self.start_fly_scan)
         self.btn_save.clicked.connect(self.on_manual_save)
         self.btn_browse.clicked.connect(self.select_folder)
+        self.btn_clean_backups.clicked.connect(self.clean_scan_backups)
         self.btn_show_path.clicked.connect(self.preview_scan_path)
         self.btn_load_params.clicked.connect(self.load_params_from_h5)
 
@@ -3575,26 +3576,46 @@ class LogicWindow(ModernUI):
         if not os.path.exists(path):
             return True
 
-        answer = QMessageBox.question(
-            self,
-            "确认写入方式",
+        box = QMessageBox(self)
+        box.setWindowTitle("确认写入方式")
+        box.setText(
             f"目录中已有采集数据：\n{path}\n\n"
-            "“是” = 覆写（先把现有数据改名备份，再新建文件）\n"
-            "“否” = 追加（保留原帧，新数据接在后面）\n"
-            "“取消” = 不写入任何数据",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No
-            | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
+            "覆写（不备份）：直接删除旧 H5/raw_data 后新建\n"
+            "备份后覆写：旧目录改名为 __backup_<时间>\n"
+            "追加：保留原帧，新数据接在后面"
         )
-        if answer == QMessageBox.StandardButton.Cancel or answer not in (
-            QMessageBox.StandardButton.Yes,
-            QMessageBox.StandardButton.No,
-        ):
+        btn_overwrite = box.addButton(
+            "覆写（不备份）", QMessageBox.ButtonRole.DestructiveRole
+        )
+        btn_backup = box.addButton(
+            "备份后覆写", QMessageBox.ButtonRole.ActionRole
+        )
+        btn_append = box.addButton("追加", QMessageBox.ButtonRole.ActionRole)
+        btn_cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        clicked = box.clickedButton()
+
+        if clicked is btn_cancel or clicked is None:
             self.log_info("采集已取消：未写入任何数据，旧文件保持不变")
             return False
 
-        if answer == QMessageBox.StandardButton.Yes:
+        if clicked is btn_overwrite:
+            ok, detail = self._clear_existing_scan(path)
+            if not ok:
+                QMessageBox.critical(
+                    self,
+                    "无法覆写（未改动旧数据）",
+                    f"无法删除旧数据，采集未启动：\n{detail}\n\n"
+                    "通常是 scandata.h5 或 raw_data 里的文件仍被 MATLAB、"
+                    "HDFView、Python 打开；请关闭后重试。",
+                )
+                self.log_error(f"覆写失败（旧数据保留）：{detail}")
+                return False
+            self.log_info("旧数据已直接覆写（未创建备份）")
+            return True
+
+        if clicked is btn_backup:
             ok, detail = self._backup_existing_scan(self.save_dir)
             if not ok:
                 QMessageBox.critical(
@@ -3609,6 +3630,9 @@ class LogicWindow(ModernUI):
                 return False
             self.log_info(f"旧数据已备份到：{self._scan_backup_path}")
             return True
+
+        if clicked is not btn_append:
+            return False
 
         ok, detail, meta = self._validate_append_target(path, fly_mode)
         if not ok:
@@ -3659,6 +3683,27 @@ class LogicWindow(ModernUI):
             return (int(st.st_dev), int(st.st_ino))
         except Exception:  # noqa: BLE001
             return None
+
+    def _clear_existing_scan(self, path):
+        """覆写（不备份）：删除旧 H5 与 raw_data，失败时不继续。"""
+        try:
+            self._close_scan_h5_handle()
+            self._close_tiff_writer()
+            self._close_scan_writer()
+        except Exception:
+            pass
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as exc:
+            return False, f"删除 {path} 失败: {exc}"
+        raw_dir = os.path.join(self.save_dir, "raw_data")
+        try:
+            if os.path.isdir(raw_dir):
+                shutil.rmtree(raw_dir)
+        except OSError as exc:
+            return False, f"删除 {raw_dir} 失败: {exc}"
+        return True, ""
 
     def _backup_existing_scan(self, root):
         """把旧数据改名备份，返回 ``(成功, 失败说明)``；失败时不改动任何文件。"""
@@ -6539,6 +6584,36 @@ class LogicWindow(ModernUI):
             self._refresh_fly_period_min()
         except Exception as exc:
             self.log_error(f"设置飞扫曝光失败: {exc}")
+
+    def clean_scan_backups(self):
+        """删除当前扫描目录的历史备份（__backup_* 和 _backup_*）。"""
+        root = Path(self.save_dir).resolve()
+        base = root.name
+        candidates = list(root.parent.glob(f"{base}__backup_*"))
+        candidates += list(root.glob("_backup_*"))
+        candidates = [p for p in candidates if p.is_dir()]
+        if not candidates:
+            self.log_info("当前目录没有历史备份")
+            return
+        text = "\n".join(str(p) for p in candidates[:10])
+        if len(candidates) > 10:
+            text += f"\n... 共 {len(candidates)} 个"
+        ans = QMessageBox.question(
+            self, "清理备份",
+            f"确定删除以下备份目录？\n{text}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        ok = 0
+        for p in candidates:
+            try:
+                shutil.rmtree(p)
+                ok += 1
+            except Exception as exc:
+                self.log_warning(f"删除备份失败 {p}: {exc}")
+        self.log_success(f"已删除 {ok}/{len(candidates)} 个备份目录")
 
     def select_folder(self):
         path = QFileDialog.getExistingDirectory(self, "选择保存目录")
