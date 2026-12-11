@@ -35,6 +35,7 @@ class ShutterController:
     def __init__(self) -> None:
         self._ser: serial.Serial | None = None
         self._lock = threading.RLock()
+        self.port = ""
         self.state = 0  # bit7=I, bit6=II, bit5=III
 
     @staticmethod
@@ -53,6 +54,7 @@ class ShutterController:
             )
         except Exception as exc:
             raise ShutterError(f"打开 {port} 失败: {exc}") from exc
+        self.port = port
         self._ser.reset_input_buffer()
         self._ser.reset_output_buffer()
         # 上电/连接后先执行全关，避免上次遗留打开状态
@@ -66,6 +68,7 @@ class ShutterController:
                 except Exception:
                     pass
             self._ser = None
+            self.port = ""
 
     def _send(self, value: int) -> None:
         with self._lock:

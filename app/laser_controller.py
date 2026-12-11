@@ -57,6 +57,7 @@ class LaserController:
     def __init__(self) -> None:
         self._ser: serial.Serial | None = None
         self._lock = threading.RLock()
+        self.port = ""
         self.info = ""
         self.state = "unknown"
         self.power = 0
@@ -76,6 +77,7 @@ class LaserController:
             self._ser = serial.Serial(port, baudrate, timeout=0.25, write_timeout=0.5)
         except Exception as exc:
             raise LaserError(f"打开 {port} 失败: {exc}") from exc
+        self.port = port
         self._ser.reset_input_buffer()
         self._ser.reset_output_buffer()
         time.sleep(0.1)
@@ -89,6 +91,7 @@ class LaserController:
                 except Exception:
                     pass
             self._ser = None
+            self.port = ""
 
     # ------------------------------------------------------------------
     def _read_frames(self, wait_s: float = 0.35) -> list[bytes]:

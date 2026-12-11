@@ -1836,6 +1836,11 @@ class LogicWindow(ModernUI):
         self._cam_connect_timer.setInterval(1000)
         self._cam_connect_timer.timeout.connect(self._update_camera_connect_status)
         self._cam_connect_started = 0.0
+        # 串口设备热插拔：适配器被拔掉时自动断开，避免界面仍显示“已连接”
+        self._io_watchdog = QTimer(self)
+        self._io_watchdog.setInterval(2000)
+        self._io_watchdog.timeout.connect(self._check_io_presence)
+        self._io_watchdog.start()
         self.last_mouse_x = 0
         self.last_mouse_y = 0
         self.image_view.mouse_hover_signal.connect(self.on_mouse_moved)
@@ -2884,10 +2889,30 @@ class LogicWindow(ModernUI):
         if not ports:
             self.lbl_shutter_status.setText("未发现串口")
 
+    def _check_io_presence(self):
+        """USB-RS232 适配器被拔出时自动断开，避免假“已连接”。"""
+        try:
+            ports = set(LaserController.ports())
+        except Exception:
+            return
+        if self.laser is not None and self.laser.port:
+            if self.laser.port not in ports:
+                self.disconnect_laser()
+                self.lbl_laser_status.setText("激光器串口已拔出")
+                self.log_warning("激光器串口已拔出，已自动断开")
+        if self.shutter is not None and self.shutter.port:
+            if self.shutter.port not in ports:
+                self.disconnect_shutter()
+                self.lbl_shutter_status.setText("快门串口已拔出")
+                self.log_warning("快门串口已拔出，已自动断开")
+
     def _shutter_status_text(self):
         if self.shutter is None:
             return "未连接"
-        return f"已连接 | {self.shutter.state_text()}"
+        return (
+            f"{self.shutter.port} 串口已打开（单向发送，无设备回读） | "
+            f"最近命令: {self.shutter.state_text()}"
+        )
 
     def connect_shutter(self):
         if self.shutter is not None:
