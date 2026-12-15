@@ -6747,12 +6747,9 @@ class LogicWindow(ModernUI):
                 else:
                     self.camera.set_ex_time(exposure_ms / 1000.0)
             self.log_info(f"飞扫曝光: {exposure_ms:g} ms")
-            # 曝光变化会改变相机自然帧周期，同步“帧周期”框（计划值跟随实测）
-            try:
-                period = float(self.camera.get_frame_period())
-                self._set_fly_spin(self.spin_fly_period, period * 1000.0)
-            except Exception:
-                pass
+            # 注意：不要在这里用 camera.get_frame_period() 回写“帧周期”框。
+            # 预览线程会把相机压到 25 fps（40 ms），曝光一变就把用户设的
+            # 13 ms 等飞扫帧周期覆盖成 40 ms，扫描计划随之出错。
             self._update_fly_calc()
             self._update_fly_plan()
             self._refresh_fly_period_min()
