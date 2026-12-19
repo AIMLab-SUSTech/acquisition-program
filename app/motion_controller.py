@@ -133,7 +133,12 @@ class xps(MotionController):
                 return -2, "invalid socket"
             with _xps_socket_lock(sock):
                 try:
-                    sock.settimeout(timeout)
+                    # 长 PVT 轨迹（37–42 s）可临时把该连接的命令超时调大；
+                    # 默认仍是 10 s，避免普通命令静默卡住。
+                    effective_timeout = float(
+                        getattr(driver_self, "_acq_command_timeout", timeout)
+                    )
+                    sock.settimeout(effective_timeout)
                     sock.sendall(str2bytes(command))
                     ret = bytes2str(sock.recv(4096))
                     while ",EndOfAPI" not in ret:
@@ -148,7 +153,7 @@ class xps(MotionController):
                         sock.close()
                     except Exception:
                         pass
-                    return -2, f"timeout after {timeout:g}s; XPS socket closed"
+                    return -2, f"timeout after {effective_timeout:g}s; XPS socket closed"
                 except OSError as exc:
                     try:
                         sock.close()

@@ -536,10 +536,17 @@ class ModernUI(QMainWindow):
 
         g_range = QGroupBox("飞扫范围（矩形）"); f_range = QFormLayout()
         f_range.addRow("扫描模式:", QLabel("矩形（固定）"))
-        self.combo_fly_path = self.mk_combo([
+        fly_path_options = [
             "逐行往返（默认）",
-            "控制器 PVT",
-        ])
+            "控制器 PVT（自动生成）",
+        ]
+        try:
+            from r2_paths import r2_cases
+
+            fly_path_options.extend(item["label"] for item in r2_cases())
+        except Exception:
+            pass
+        self.combo_fly_path = self.mk_combo(fly_path_options)
         f_range.addRow("轨迹:", self.combo_fly_path)
         self.fly_range_x = QLineEdit("0.2"); self.fly_range_x.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.fly_range_y = QLineEdit("0.2"); self.fly_range_y.setAlignment(Qt.AlignmentFlag.AlignRight)

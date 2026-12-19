@@ -23,6 +23,7 @@ from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QThread, QElapsedTimer
 from UI import ModernUI
 from position_trace import PositionTraceRecorder
 from pvt_trajectory import generate_flyscan
+from r2_paths import get_r2_info, load_r2, r2_cases
 from laser_controller import LaserController, LaserError
 from shutter_controller import ShutterController, ShutterError
 from version import APP_VERSION, SOFTWARE_NAME
@@ -748,8 +749,10 @@ class FlyScanWorker(QThread):
         frame_sink=None,
         preview_every=5,
         frame_period_ms=None,
+        r2_case=None,
     ):
         super().__init__()
+        self.r2_case = r2_case
         self.camera = camera
         self.motion = motion
         self.scanner = scanner
@@ -1234,6 +1237,22 @@ class PVTFlyScanWorker(FlyScanWorker):
         self._pv_y = None
 
     def _build_trajectory(self):
+        if getattr(self, "r2_case", None):
+            tr = load_r2(self.r2_case)
+            # R2 file is physical (X slow, Y fast). The existing run() maps
+            # fast=d["x"], slow=d["y"], vx=d["vy"], vy=d["vx"], so adapt here.
+            self._pv_t = np.asarray(tr["t"], float)
+            self._pv_x = np.asarray(tr["x"], float)
+            self._pv_y = np.asarray(tr["y"], float)
+            d = {
+                "t": self._pv_t,
+                "x": np.asarray(tr["y"], float),
+                "y": np.asarray(tr["x"], float),
+                "vx": np.asarray(tr["vy"], float),
+                "vy": np.asarray(tr["vx"], float),
+                "total_time": float(tr["duration_s"]),
+            }
+            return d, self._pv_x, self._pv_y
         step = max(1e-6, float(self.scanner.step))
         if self.fly_axis == 0:
             line_length = float(self.scanner.scan_range_x)
@@ -1295,6 +1314,7 @@ class PVTFlyScanWorker(FlyScanWorker):
         success = False
         message = "PVT 飞扫未完成"
         origin = None
+        prev_cmd_timeout = None
         try:
             motion = self.motion
             if not hasattr(motion, "_multi_group_axes") or "GroupTraj" not in motion._multi_group_axes:
@@ -1307,6 +1327,15 @@ class PVTFlyScanWorker(FlyScanWorker):
                 float(motion.get_position(1)),
             )
             self._origin_phys = {0: origin[0], 1: origin[1]}
+            if getattr(self, "r2_case", None):
+                if self.fly_axis != 1:
+                    raise RuntimeError("R2 轨迹固定为物理 Y 快轴 / X 慢轴；请选择 Y 飞扫轴")
+                if (origin[0] < -0.01 or origin[0] + 24.0 > 25.01
+                        or origin[1] < -0.01 or origin[1] + 38.0 > 300.01):
+                    raise RuntimeError(
+                        f"R2 轨迹起点越界: 当前 ({origin[0]:.3f}, {origin[1]:.3f}) mm；"
+                        "需 0≤X≤1.0 mm、0≤Y≤262 mm，请先 home/移到安全起点"
+                    )
             d, lx, ly = self._build_trajectory()
             # 绝对坐标：origin + 逻辑坐标
             ax = origin[0] + lx
@@ -1323,7 +1352,11 @@ class PVTFlyScanWorker(FlyScanWorker):
                 )
             name = f"app_pvt_{int(time.time())}.trj"
             xps.upload_trajectory(name, "\n".join(lines) + "\n")
-            xps._xps.MultipleAxesPVTVerification(sid, group, name)
+            ver = xps._xps.MultipleAxesPVTVerification(sid, group, name)
+            if ver[0] != 0:
+                raise RuntimeError(
+                    f"PVT 轨迹未通过控制器验证: {ver[0]} {ver[1]}"
+                )
             self._phase("pvt_uploaded")
 
             self.camera.set_trigger_mode("continuous")
@@ -1357,26 +1390,44 @@ class PVTFlyScanWorker(FlyScanWorker):
                 pixel_size_mm=self.pixel_size_mm,
             )
             self._trace.start()
-            xps.move_group(group, x=float(ax[0]), y=float(ay[0]))
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline:
-                if "Ready" in xps.get_group_status().get(group, ""):
-                    break
-                time.sleep(0.02)
+            if not getattr(self, "r2_case", None):
+                # R2 是相对当前起点的预验证轨迹；不再用 GroupMoveAbsolute
+                # 做起点定位（大范围 GroupMoveAbsolute 曾触发 X 慢轴跟随错误）。
+                xps.move_group(group, x=float(ax[0]), y=float(ay[0]))
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if "Ready" in xps.get_group_status().get(group, ""):
+                        break
+                    time.sleep(0.02)
             self._phase("pvt_start_ready")
             # 丢掉预定位期间积压的旧帧，PVT 从干净队列开始
             self.camera.flush_image_queue()
             self.camera.read_newest_image()
 
-            run_thread = threading.Thread(
-                target=xps._xps.MultipleAxesPVTExecution,
-                args=(sid, group, name, 1), daemon=True,
+            prev_cmd_timeout = getattr(xps._xps, "_acq_command_timeout", None)
+            xps._xps._acq_command_timeout = max(
+                120.0, float(d["total_time"]) + 30.0
             )
+            pvt_ret = []
+
+            def _execute_pvt():
+                try:
+                    pvt_ret.append(
+                        xps._xps.MultipleAxesPVTExecution(sid, group, name, 1)
+                    )
+                except Exception as exc:
+                    pvt_ret.append((-1, repr(exc)))
+
+            run_thread = threading.Thread(target=_execute_pvt, daemon=True)
             t0 = time.perf_counter()
             run_thread.start()
             while run_thread.is_alive() and self.is_running:
                 self._emit_at(self.camera.read_newest_image(), time.perf_counter() - t0)
             run_thread.join(timeout=5.0)
+            if pvt_ret and isinstance(pvt_ret[0], tuple) and pvt_ret[0][0] != 0:
+                raise RuntimeError(
+                    f"PVT 执行返回错误: {pvt_ret[0][0]} {pvt_ret[0][1]}"
+                )
             # 行尾补一帧
             try:
                 self._emit_at(self.camera.read_newest_image(), time.perf_counter() - t0)
@@ -1389,15 +1440,31 @@ class PVTFlyScanWorker(FlyScanWorker):
             message = str(exc)
         finally:
             try:
+                xps._xps._acq_command_timeout = (
+                    prev_cmd_timeout if prev_cmd_timeout is not None else 10.0
+                )
+            except Exception:
+                pass
+            try:
                 if self._trace is not None:
                     self.trace_data = self._trace.stop()
                     self.trace_signal.emit(self.trace_data)
             except Exception:
                 pass
-            try:
-                self._move_logical(0.0, 0.0)
-            except Exception:
-                pass
+            if not getattr(self, "r2_case", None):
+                # R2 结束后留在终点；不能用 GroupMoveAbsolute 大范围返回，
+                # 之前实测会触发 MFA-CC X 慢轴跟随错误。
+                try:
+                    self._move_logical(0.0, 0.0)
+                except Exception:
+                    pass
+            else:
+                try:
+                    self.log_signal.emit(
+                        "R2 轨迹结束：位移台停在终点，不自动回零", "info"
+                    )
+                except Exception:
+                    pass
             self._phase("pvt_worker_done")
             self.finished_signal.emit(success, message)
 
@@ -1411,7 +1478,9 @@ class PVTFlyScanWorker(FlyScanWorker):
 
     def __init__(self, *args, **kwargs):
         self.frame_period_ms = float(kwargs.pop("frame_period_ms", 0.0) or 0.0)
+        r2_case = kwargs.pop("r2_case", None)
         super().__init__(*args, **kwargs)
+        self.r2_case = r2_case
         self.frame_meta: list[dict] = []
         self.turn_events: list[dict] = []
 
@@ -1982,6 +2051,7 @@ class LogicWindow(ModernUI):
             fly_spin.valueChanged.connect(self._update_fly_calc)
         self.spin_fly_period.valueChanged.connect(self._apply_fly_period)
         self.btn_fly_period_min.clicked.connect(self._use_min_fly_period)
+        self.combo_fly_path.currentIndexChanged.connect(self._on_fly_path_changed)
         self._update_fly_calc()
 
         # 飞扫曝光直接下发相机（防抖 250 ms），方便在预览里实时看光子数
@@ -4253,6 +4323,12 @@ class LogicWindow(ModernUI):
         fly_mode = bool(force_fly) or (self.tabs.currentWidget() is self.tab_fly)
         self._scan_is_fly = fly_mode
         if fly_mode:
+            _fly_pre = self.get_fly_scan_settings()
+            if _fly_pre.get("r2_case") and _fly_pre.get("axis") != "Y":
+                self.log_error("R2 轨迹固定为物理 Y 快轴 / X 慢轴，请选择 Y 飞扫轴")
+                self.btn_cap.setEnabled(True)
+                self.btn_cap.setText("🔴 采集")
+                return
             # 不能只依赖 spin_fly_period.valueChanged：参数载入/相机重连后
             # UI 可能显示 22 ms，但相机仍是默认 30 fps。扫描启动前先切到
             # 连续触发（软件触发下 FrameRate 上限和实际流式帧率不是一回事），
@@ -4446,7 +4522,10 @@ class LogicWindow(ModernUI):
         # === 【修改】 实例化 Worker 时传入参数 ===
         if fly_mode:
             worker_cls = PVTFlyScanWorker if fly_settings.get("pvt") else FlyScanWorker
-            self._fly_path_mode = "pvt" if fly_settings.get("pvt") else "raster"
+            self._fly_path_mode = (
+                "r2" if fly_settings.get("r2_case")
+                else ("pvt" if fly_settings.get("pvt") else "raster")
+            )
             self.worker = worker_cls(
                 camera=self.camera,
                 motion=self.motion,
@@ -4460,6 +4539,8 @@ class LogicWindow(ModernUI):
                 pixel_size_mm=max(1e-6, float(self.spin_fly_pixel.value()) / 1000.0),
                 frame_sink=getattr(self, "_scan_writer", None),
                 preview_every=20,
+                frame_period_ms=fly_settings["frame_period_ms"],
+                r2_case=fly_settings.get("r2_case"),
             )
         else:
             self.worker = ScanWorker(
@@ -4854,7 +4935,14 @@ class LogicWindow(ModernUI):
             "fly_spacing_mm": [float(fly["spacing_mm"])],
             "fly_frame_period_ms": [float(fly["frame_period_ms"])],
             "fly_pixel_size_um": [float(fly["pixel_size_mm"]) * 1000.0],
+            "fly_path_mode": (
+                "r2" if fly.get("r2_case")
+                else ("controller_pvt" if fly.get("pvt") else "raster")
+            ),
         })
+        if fly.get("r2_case"):
+            params["fly_r2_case"] = str(fly["r2_case"])
+            params["fly_r2_source"] = "preverified_controller_trajectory"
         # 语义补充：单位、来源、处理状态、坐标/时间约定（旧字段保持不变）
         params.update(self._semantic_attrs(kind))
         if kind == "scan":
@@ -6231,6 +6319,48 @@ class LogicWindow(ModernUI):
         self.spin_fly_speed.setToolTip(f"硬件最大速度 {vmax:g} mm/s")
         self._update_fly_calc()
 
+    def _on_fly_path_changed(self, *args):
+        """选择 R2 预验证轨迹时固定其物理轴序和名义参数。"""
+        r2_case = self._fly_r2_case()
+        if not r2_case:
+            self.combo_fly_axis.setEnabled(True)
+            self._update_fly_calc()
+            self._update_fly_plan()
+            return
+        info = get_r2_info(r2_case) or {}
+        # R2 固定 Y 快轴；先把速度上限切到 Y 轴（控制器上报 200 mm/s）。
+        self.combo_fly_axis.blockSignals(True)
+        try:
+            self.combo_fly_axis.setCurrentIndex(1)
+        finally:
+            self.combo_fly_axis.blockSignals(False)
+        self.combo_fly_axis.setEnabled(False)
+        self._update_fly_speed_limit()
+        # 未连接控制器时 spin 的默认上限仍是 X 轴的 2.5；R2 的 Y 轴名义速度需保留。
+        self.spin_fly_speed.setMaximum(max(200.0, self.spin_fly_speed.maximum()))
+        updates = (
+            (self.spin_fly_speed, "setValue", float(info.get("speed_mm_s", 50))),
+            (self.spin_fly_exposure, "setValue", 0.4),
+            (self.spin_fly_pixel, "setValue", 6.5),
+            (self.spin_fly_period, "setValue", 11.73),
+        )
+        for widget, method, value in updates:
+            widget.blockSignals(True)
+            try:
+                getattr(widget, method)(value)
+            finally:
+                widget.blockSignals(False)
+        self.fly_range_x.setText("24")
+        self.fly_range_y.setText("38")
+        self.fly_step.setText("0.8")
+        self._update_fly_calc()
+        self._update_fly_plan()
+        self._refresh_fly_period_min()
+        self.log_success(
+            f"已选择 R2 {r2_case}：物理 X 慢轴 MFA-CC，物理 Y 快轴 IMS300CCHA；"
+            "名义曝光 0.4 ms，帧周期 11.73 ms；开始前需 X≤1 mm 且已完成 home"
+        )
+
     def _update_fly_calc(self):
         """按所选模式推算模糊像素 / 速度 / 曝光 / 帧距，并刷新结果标签。"""
         if getattr(self, "_fly_updating", False):
@@ -6345,8 +6475,26 @@ class LogicWindow(ModernUI):
         finally:
             self._fly_updating = False
 
+    def _fly_r2_case(self):
+        """当前是否选择了预验证 R2 轨迹；返回 case 名或 None。"""
+        combo = getattr(self, "combo_fly_path", None)
+        if combo is None:
+            return None
+        idx = combo.currentIndex()
+        if idx < 2:
+            return None
+        cases = r2_cases()
+        if idx - 2 >= len(cases):
+            return None
+        return cases[idx - 2]["case"]
+
     def get_fly_scan_settings(self):
         """返回当前飞扫参数，供运动/采集时序与记录使用。"""
+        idx = (
+            self.combo_fly_path.currentIndex()
+            if getattr(self, "combo_fly_path", None) is not None
+            else 0
+        )
         return {
             "axis": "X" if self.combo_fly_axis.currentText().startswith("X") else "Y",
             "mode": self.combo_fly_mode.currentText(),
@@ -6354,10 +6502,8 @@ class LogicWindow(ModernUI):
             "exposure_ms": float(self.spin_fly_exposure.value()),
             "blur_px": float(self.spin_fly_blur.value()),
             "spacing_mm": float(self.spin_fly_spacing.value()),
-            "pvt": bool(
-                getattr(self, "combo_fly_path", None) is not None
-                and self.combo_fly_path.currentIndex() == 1
-            ),
+            "pvt": bool(idx > 0),
+            "r2_case": self._fly_r2_case(),
             "frame_period_ms": float(self._fly_frame_period() * 1000.0),
             "pixel_size_mm": max(1e-6, float(self.spin_fly_pixel.value()) / 1000.0),
         }
@@ -6365,6 +6511,20 @@ class LogicWindow(ModernUI):
     # ---------------- 飞行扫描：范围、预计与实际 ----------------
     def _fly_plan(self):
         """按“飞行扫描”页的范围/步长计算行数、行位置和线长。"""
+        r2_case = self._fly_r2_case()
+        if r2_case:
+            return {
+                "axis": 1,
+                "range_x": 24.0,
+                "range_y": 38.0,
+                "step": 0.8,
+                "line_length": 38.0,
+                "cross_length": 24.0,
+                "lines": 31,
+                "positions": list(np.linspace(-19.0, 19.0, 31)),
+                "row_spacing": 24.0 / 30.0,
+                "r2_case": r2_case,
+            }
         try:
             range_x = float(self.fly_range_x.text())
             range_y = float(self.fly_range_y.text())
@@ -6407,6 +6567,28 @@ class LogicWindow(ModernUI):
         if plan is None:
             self._fly_planned_total = 0
             self.lbl_fly_plan.setText("范围/步长无效（需 > 0）")
+            return
+
+        r2_case = plan.get("r2_case")
+        if r2_case:
+            info = get_r2_info(r2_case) or {}
+            period = self._fly_frame_period()
+            total = int(info.get("frames", 0) or round(info.get("duration_s", 0.0) / period))
+            self._fly_planned_total = total
+            self._fly_per_line = 0
+            self.lbl_fly_plan.setText(
+                f"R2 {r2_case}：{info.get('duration_s', 0.0):.3f} s，"
+                f"{total} 帧；31 行，慢轴 X 行程 24 mm，快轴 Y 行程 38 mm；"
+                f"帧周期 {period * 1000:g} ms，曝光 {self.spin_fly_exposure.value():g} ms"
+            )
+            self.lbl_fly_plan.setStyleSheet("color: #007BFF;")
+            self.lbl_fly_plan.setToolTip(
+                "R2 轨迹已通过 MultipleAxesPVTVerification；"
+                "物理 X=慢轴 MFA-CC，物理 Y=飞扫轴 IMS300CCHA。"
+            )
+            timer = getattr(self, "_fly_preview_timer", None)
+            if timer is not None:
+                timer.start()
             return
 
         period = self._fly_frame_period()
@@ -6524,6 +6706,19 @@ class LogicWindow(ModernUI):
         if plan is None:
             return None
         line_length = float(plan["line_length"])
+        r2_case = plan.get("r2_case")
+        if r2_case:
+            try:
+                traj = load_r2(r2_case)
+                px = np.asarray(traj["x"], float) - 12.0
+                py = np.asarray(traj["y"], float) - 19.0
+                points = np.column_stack([px, py])
+                if len(points) > 1500:
+                    idx = np.linspace(0, len(points) - 1, 1500).astype(int)
+                    points = points[idx]
+                return points
+            except Exception:
+                return None
         # 控制器 PVT：预计轨迹必须画整条连续轨迹（含掉头段），
         # 不能再用逐行折线点，否则蓝线和实际红点对不上。
         if (
