@@ -409,6 +409,8 @@ class FlyGeometryTests(unittest.TestCase):
                 return True
             def mark_motion_params_untrusted(self, reason):
                 pass
+            def axis_limits(self, axis):
+                return {0: (0.0, 25.0), 1: (0.0, 300.0)}[axis]
 
         combinations = [(False, 0), (False, 1), (True, 0), (True, 1)]
         seen = []
@@ -430,6 +432,10 @@ class FlyGeometryTests(unittest.TestCase):
                 self.assertIn(("acc", fast_axis, 450.0), m.calls)
                 self.assertEqual(m.v[fast_axis], 50.0)
                 self.assertEqual(m.a[fast_axis], 450.0)
+                w._check_uniform_soft_limits = types.MethodType(
+                    main.FlyScanWorker._check_uniform_soft_limits, w
+                )
+                w._check_uniform_soft_limits(fast_axis, slow_axis, 2.0, 2.0, 1.0, 1.0)
                 m.calls.clear()
                 self.assertTrue(w._restore_fly_speed())
                 self.assertIn(("vel", fast_axis, 2.5 if fast_axis == 0 else 1.0), m.calls)
