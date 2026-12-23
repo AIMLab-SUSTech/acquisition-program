@@ -182,6 +182,93 @@ class CameraOnlyFieldEntryTests(unittest.TestCase):
             self.assertEqual(summary["errors"], [])
             self.assertEqual(exit_code_for_result(summary), 2)
 
+    def test_period_two_sided_bias_and_segment_coverage_fail_validation(self):
+        class HalfPeriodCamera(FakeCamera):
+            def read_newest_image(self):
+                img = super().read_newest_image()
+                self.last_timing["camera_timestamp_ticks"] = (
+                    (1 << 63) + (self.i - 1) * 234600
+                )
+                return img
+        with tempfile.TemporaryDirectory() as d:
+            summary = capture_camera_only(
+                HalfPeriodCamera(), Path(d) / "half", frames=5,
+                period_ms=11.73, exposure_ms=0.4, width=4, height=2,
+                timing_only=True,
+            )
+            self.assertEqual(summary["tick_interval_s"]["n"], 4)
+            self.assertAlmostEqual(
+                summary["tick_interval_s"]["median"], 0.005865, places=7
+            )
+            self.assertFalse(summary["validation_passed"])
+            self.assertFalse(summary["timestamp_continuity_ok"])
+            self.assertTrue(
+                summary["validation_checks"]["timestamp_interval_coverage"]
+            )
+            self.assertTrue(summary["timestamp_frequency_ok"])
+            self.assertIn("timestamp_continuity_ok", summary["validation_failures"])
+            self.assertGreater(summary["max_interval_deviation_s"], 0.005)
+
+        class SegmentCamera(FakeCamera):
+            def read_newest_image(self):
+                img = super().read_newest_image()
+                self.last_timing["segment"] = self.i
+                return img
+        with tempfile.TemporaryDirectory() as d:
+            summary = capture_camera_only(
+                SegmentCamera(), Path(d) / "seg", frames=5,
+                period_ms=11.73, exposure_ms=0.4, width=4, height=2,
+                timing_only=True,
+            )
+            self.assertEqual(summary["tick_interval_s"]["n"], 0)
+            self.assertEqual(summary["interval_count_expected"], 4)
+            self.assertEqual(summary["interval_count_comparable"], 0)
+            self.assertFalse(summary["validation_passed"])
+            self.assertFalse(summary["timestamp_continuity_ok"])
+            self.assertIn("timestamp_interval_coverage", summary["validation_failures"])
+            self.assertIn("timestamp_continuity_ok", summary["validation_failures"])
+
+        class BadFrequencyCamera(FakeCamera):
+            def read_newest_image(self):
+                img = super().read_newest_image()
+                if self.i == 2:
+                    self.last_timing["camera_timestamp_frequency"] = 80_000_000.0
+                return img
+        with tempfile.TemporaryDirectory() as d:
+            summary = capture_camera_only(
+                BadFrequencyCamera(), Path(d) / "freq", frames=5,
+                period_ms=11.73, exposure_ms=0.4, width=4, height=2,
+                timing_only=True,
+            )
+            self.assertFalse(summary["timestamp_frequency_ok"])
+            self.assertFalse(summary["validation_passed"])
+            self.assertIn("timestamp_frequency_ok", summary["validation_failures"])
+
+    def test_wrong_image_shape_and_roi_readback_are_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            summary = capture_camera_only(
+                FakeCamera(), Path(d) / "wrong_shape", frames=5,
+                period_ms=11.73, exposure_ms=0.4, width=1024, height=1024,
+                timing_only=True,
+            )
+            self.assertEqual(summary["image_shape"], [2, 4])
+            self.assertFalse(summary["image_shape_ok"])
+            self.assertFalse(summary["validation_passed"])
+            self.assertTrue(any("unexpected frame shape" in e for e in summary["errors"]))
+
+        class ShrunkRoiCamera(FakeCamera):
+            def set_roi(self, width, height, off_x=0, off_y=0):
+                return {"width": 2, "height": 2, "x0": 0, "y0": 0}
+        with tempfile.TemporaryDirectory() as d:
+            summary = capture_camera_only(
+                ShrunkRoiCamera(), Path(d) / "bad_roi", frames=3,
+                period_ms=11.73, exposure_ms=0.4, width=4, height=2,
+                timing_only=True,
+            )
+            self.assertFalse(summary["roi_readback_ok"])
+            self.assertTrue(any("roi_readback_mismatch" in e for e in summary["errors"]))
+            self.assertFalse(summary["validation_passed"])
+
     def test_camera_only_bad_shutter_fails_before_capture(self):
         class RollingCamera(FakeCamera):
             def set_shutter_mode(self, mode):

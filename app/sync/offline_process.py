@@ -144,9 +144,21 @@ def _annotate_h5_row_validation(raw: Path, raw_acq: dict, cfg: dict, frames: lis
         file_cache[key] = entry
         return entry
 
+    def canonical_path(path: Path) -> str:
+        try:
+            return str(path.resolve()).replace("\\", "/").lower()
+        except OSError:
+            return str(path).replace("\\", "/").lower()
+
     for frame in frames:
         target, row_from_name = _h5_target_parts(frame.get("filename"))
-        frame["h5_expected_file"] = target
+        target_norm = target.replace("\\", "/")
+        target_path = Path(target_norm)
+        target_has_dir = len(target_path.parts) > 1
+        expected_target_path = (
+            target_path if target_path.is_absolute() else raw / target_path
+        )
+        frame["h5_expected_file"] = target_norm
         frame["h5_path_migrated"] = False
         frame["h5_resolved_file"] = ""
         frame["h5_file_verified"] = None
@@ -155,10 +167,10 @@ def _annotate_h5_row_validation(raw: Path, raw_acq: dict, cfg: dict, frames: lis
         frame["h5_file_checked"] = ""
         if not target:
             continue
-        basename = Path(target).name
+        basename = target_path.name
         base_lower = basename.lower()
         map_value = None
-        for key in (target, basename, base_lower):
+        for key in (target_norm, basename, base_lower):
             for mk, mv in path_map.items():
                 if mk.replace("\\", "/").lower() == str(key).lower():
                     map_value = mv
@@ -187,7 +199,18 @@ def _annotate_h5_row_validation(raw: Path, raw_acq: dict, cfg: dict, frames: lis
                 status_counts["explicit_h5_path_missing"] = status_counts.get("explicit_h5_path_missing", 0) + 1
                 add_error(f"h5_explicit_path_missing:{explicit_path}")
                 continue
-            if explicit_path.name.lower() != base_lower:
+            if target_has_dir:
+                if canonical_path(explicit_path) != canonical_path(expected_target_path):
+                    frame["h5_resolved_file"] = str(explicit_path)
+                    frame["h5_file_verified"] = False
+                    frame["h5_validation_status"] = "h5_file_identity_mismatch"
+                    failed_frames += 1
+                    status_counts["h5_file_identity_mismatch"] = status_counts.get("h5_file_identity_mismatch", 0) + 1
+                    add_error(
+                        f"h5_file_identity_mismatch:expected={target_norm},resolved={explicit_path}"
+                    )
+                    continue
+            elif explicit_path.name.lower() != base_lower:
                 frame["h5_resolved_file"] = str(explicit_path)
                 frame["h5_file_verified"] = False
                 frame["h5_validation_status"] = "h5_file_identity_mismatch"
@@ -199,23 +222,34 @@ def _annotate_h5_row_validation(raw: Path, raw_acq: dict, cfg: dict, frames: lis
                 continue
             resolved = explicit_path
         else:
-            for candidate in (raw / basename, raw.parent / basename):
-                if candidate.is_file():
-                    resolved = candidate
-                    break
-            if resolved is None:
-                if environment_present:
+            if target_has_dir:
+                if expected_target_path.is_file():
+                    resolved = expected_target_path
+                else:
                     frame["h5_file_verified"] = False
                     frame["h5_validation_status"] = "h5_file_missing"
                     failed_frames += 1
                     status_counts["h5_file_missing"] = status_counts.get("h5_file_missing", 0) + 1
-                    add_error(f"h5_file_missing:{basename}")
-                else:
-                    frame["h5_file_verified"] = False
-                    frame["h5_validation_status"] = "not_available"
-                    unavailable_frames += 1
-                    status_counts["not_available"] = status_counts.get("not_available", 0) + 1
-                continue
+                    add_error(f"h5_file_missing:{target_norm}")
+                    continue
+            else:
+                for candidate in (raw / basename, raw.parent / basename):
+                    if candidate.is_file():
+                        resolved = candidate
+                        break
+                if resolved is None:
+                    if environment_present:
+                        frame["h5_file_verified"] = False
+                        frame["h5_validation_status"] = "h5_file_missing"
+                        failed_frames += 1
+                        status_counts["h5_file_missing"] = status_counts.get("h5_file_missing", 0) + 1
+                        add_error(f"h5_file_missing:{basename}")
+                    else:
+                        frame["h5_file_verified"] = False
+                        frame["h5_validation_status"] = "not_available"
+                        unavailable_frames += 1
+                        status_counts["not_available"] = status_counts.get("not_available", 0) + 1
+                    continue
         frame["h5_resolved_file"] = str(resolved)
         frame["h5_file_checked"] = str(resolved)
         frame["h5_path_migrated"] = migrated
@@ -226,6 +260,16 @@ def _annotate_h5_row_validation(raw: Path, raw_acq: dict, cfg: dict, frames: lis
             status_counts["h5_file_identity_mismatch"] = status_counts.get("h5_file_identity_mismatch", 0) + 1
             add_error(f"h5_file_identity_mismatch:expected={basename},resolved={resolved.name}")
             continue
+        if not migrated and target_has_dir:
+            if canonical_path(resolved) != canonical_path(expected_target_path):
+                frame["h5_file_verified"] = False
+                frame["h5_validation_status"] = "h5_file_identity_mismatch"
+                failed_frames += 1
+                status_counts["h5_file_identity_mismatch"] = status_counts.get("h5_file_identity_mismatch", 0) + 1
+                add_error(
+                    f"h5_file_identity_mismatch:expected={target_norm},resolved={resolved}"
+                )
+                continue
         entry = inspect_file(resolved)
         frame["h5_row_count"] = entry.get("row_count") if entry.get("row_count") is not None else -1
         if not entry.get("exists"):

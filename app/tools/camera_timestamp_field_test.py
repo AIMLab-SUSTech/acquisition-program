@@ -97,6 +97,9 @@ def capture_camera_only(
     info_configured = None
     configured_exposure_s = None
     configured_period_s = None
+    roi_readback_ok = True
+    image_shape_ok = True
+    roi = {}
     try:
         info_initial = (
             dict(camera.metadata_info()) if hasattr(camera, "metadata_info") else {}
@@ -122,11 +125,31 @@ def capture_camera_only(
             raise RuntimeError("MetadataEnable/MetadataTimestamp 回读失败")
         if hasattr(camera, "set_roi"):
             roi = camera.set_roi(int(width), int(height), 0, 0)
-            roi_w = int(roi.get("width", width))
-            roi_h = int(roi.get("height", height))
+            if not isinstance(roi, dict):
+                roi = {}
+            try:
+                roi_w = int(roi.get("width", width))
+                roi_h = int(roi.get("height", height))
+                roi_x0 = int(roi.get("x0", roi.get("left", 0)) or 0)
+                roi_y0 = int(roi.get("y0", roi.get("top", 0)) or 0)
+            except (TypeError, ValueError):
+                roi_w, roi_h, roi_x0, roi_y0 = int(width), int(height), 0, 0
+            roi_readback_ok = bool(
+                "width" in roi and "height" in roi
+                and roi_w == int(width) and roi_h == int(height)
+                and roi_x0 == 0 and roi_y0 == 0
+            )
+            if not roi_readback_ok:
+                errors.append(
+                    "roi_readback_mismatch:"
+                    f"requested={int(width)}x{int(height)}@0,0,"
+                    f"returned={roi_w}x{roi_h}@{roi_x0},{roi_y0}"
+                )
         else:
             roi = {}
             roi_w, roi_h = int(width), int(height)
+            roi_readback_ok = False
+            errors.append("roi_readback_unavailable")
         camera.set_ex_time(exposure_s)
         camera.set_frame_period(period_s)
         camera.reset_timing_session()
@@ -175,8 +198,15 @@ def capture_camera_only(
                     raise RuntimeError("camera.last_timing missing")
                 img = np.asarray(img)
                 if img.ndim != 2:
-                    raise RuntimeError(f"unexpected image shape: {img.shape}")
+                    image_shape_ok = False
+                    raise RuntimeError(f"unexpected image ndim: {img.shape}")
                 image_shape = [int(img.shape[0]), int(img.shape[1])]
+                if tuple(image_shape) != (roi_h, roi_w):
+                    image_shape_ok = False
+                    raise RuntimeError(
+                        f"unexpected frame shape {tuple(image_shape)}, "
+                        f"expected {(roi_h, roi_w)}"
+                    )
                 rec = {
                     "frame_index": int(timing["frame_index"]),
                     "camera_timestamp_ticks": int(timing["camera_timestamp_ticks"]),
@@ -253,18 +283,99 @@ def capture_camera_only(
             errors.append(f"stop_acquisition: {exc}")
         tick_intervals = []
         continuity_violations = []
+        interval_failures = []
+        interval_failure_frames = set()
+        expected_period = (
+            float(configured_period_s) if configured_period_s is not None else float(period_s)
+        )
+        period_tolerance = max(50e-6, abs(expected_period) * 0.01)
+
+        def _valid_frequency(value):
+            try:
+                f = float(value)
+                return f if np.isfinite(f) and f > 0 else None
+            except (TypeError, ValueError):
+                return None
+
+        frequencies = [
+            _valid_frequency(r.get("camera_timestamp_frequency")) for r in records
+        ]
+        timestamp_frequency_ok = bool(
+            records and all(f is not None for f in frequencies)
+        )
+        if timestamp_frequency_ok:
+            f_min, f_max = min(frequencies), max(frequencies)
+            timestamp_frequency_ok = abs(f_max - f_min) <= max(
+                1e-6, abs(f_max) * 1e-9
+            )
+        timestamp_frequency_hz = (
+            float(frequencies[0]) if timestamp_frequency_ok else None
+        )
+        comparable_intervals = 0
+        max_interval_deviation_s = None
+        max_interval_deviation_frames = None
+
+        def record_interval_failure(a, b, reason, interval_s=None, deviation_s=None):
+            entry = {
+                "from_frame": a.get("frame_index"),
+                "to_frame": b.get("frame_index"),
+                "interval_s": interval_s,
+                "expected_s": expected_period,
+                "deviation_s": deviation_s,
+                "tolerance_s": period_tolerance,
+                "reason": reason,
+            }
+            continuity_violations.append(entry)
+            interval_failures.append(dict(entry))
+            for k in ("from_frame", "to_frame"):
+                if entry.get(k) is not None:
+                    interval_failure_frames.add(entry[k])
+
         for a, b in zip(records, records[1:]):
-            if not a.get("camera_timestamp_frequency") or a.get("segment") != b.get("segment"):
+            fa = _valid_frequency(a.get("camera_timestamp_frequency"))
+            fb = _valid_frequency(b.get("camera_timestamp_frequency"))
+            if (
+                not timestamp_frequency_ok
+                or fa is None
+                or fb is None
+                or abs(fa - fb) > max(1e-6, abs(max(fa, fb)) * 1e-9)
+            ):
+                record_interval_failure(
+                    a, b, "timestamp_frequency_invalid_or_inconsistent"
+                )
                 continue
-            dt = (b["camera_timestamp_ticks"] - a["camera_timestamp_ticks"]) / a[
-                "camera_timestamp_frequency"
-            ]
+            if str(a.get("segment") or "") != str(b.get("segment") or ""):
+                record_interval_failure(a, b, "segment_changed")
+                continue
+            dt = (
+                b["camera_timestamp_ticks"] - a["camera_timestamp_ticks"]
+            ) / fa
+            comparable_intervals += 1
             tick_intervals.append(dt)
-            if dt <= 0 or dt > 1.5 * period_s:
-                continuity_violations.append({
-                    "from_frame": a.get("frame_index"), "to_frame": b.get("frame_index"),
-                    "interval_s": dt, "expected_s": period_s,
-                })
+            deviation = abs(dt - expected_period)
+            if max_interval_deviation_s is None or deviation > max_interval_deviation_s:
+                max_interval_deviation_s = deviation
+                max_interval_deviation_frames = {
+                    "from_frame": a.get("frame_index"),
+                    "to_frame": b.get("frame_index"),
+                }
+            if dt <= 0:
+                record_interval_failure(
+                    a, b, "non_positive_interval", dt, deviation
+                )
+            elif deviation > period_tolerance:
+                record_interval_failure(
+                    a, b, "interval_deviation_exceeds_tolerance", dt, deviation
+                )
+        expected_intervals = max(0, len(records) - 1)
+        interval_coverage_ok = bool(
+            len(records) > 1 and comparable_intervals == expected_intervals
+        )
+        timestamp_continuity_ok = bool(
+            interval_coverage_ok
+            and timestamp_frequency_ok
+            and not continuity_violations
+        )
         valid = [r for r in records if r.get("frame_valid")]
         gaps = [r for r in records if r.get("dropped_frame_flag")]
         completed = len(records) == n_frames
@@ -276,7 +387,7 @@ def capture_camera_only(
         except Exception:
             pass
         config = {
-            "software_version": "1.4.38",
+            "software_version": "1.4.39",
             "sync_mode": "camera_timestamp",
             "field_test_entry": "camera_only_no_xps_no_motion",
             "requested": {
@@ -286,6 +397,8 @@ def capture_camera_only(
                 "timing_only": bool(timing_only), "shutter": shutter,
             },
             "roi_returned": roi,
+            "roi_readback_ok": roi_readback_ok,
+            "image_shape_ok": image_shape_ok,
             "camera_info_initial": info_initial,
             "camera_info_before": info_before,
             "camera_info_configured": info_configured,
@@ -298,6 +411,7 @@ def capture_camera_only(
             "elapsed_capture_s": elapsed,
             "h5_file": h5_name,
             "continuity_violations": continuity_violations,
+            "interval_failures": interval_failures,
             "errors": errors,
         }
         try:
@@ -310,7 +424,6 @@ def capture_camera_only(
         except Exception as exc:
             errors.append(f"sync_write: {exc}")
             report = {"mode": "camera_timestamp", "errors": list(errors)}
-        timestamp_continuity_ok = (not continuity_violations) and len(records) > 1
         h5_metadata_verified = True
         if not timing_only:
             h5_metadata_verified = bool(
@@ -324,6 +437,10 @@ def capture_camera_only(
         validation_checks = {
             "capture_errors_clear": not errors,
             "capture_complete": completed,
+            "roi_readback_ok": roi_readback_ok,
+            "image_shape_ok": image_shape_ok,
+            "timestamp_interval_coverage": interval_coverage_ok,
+            "timestamp_frequency_ok": timestamp_frequency_ok,
             "timestamp_continuity_ok": timestamp_continuity_ok,
             "no_drop_flags": len(gaps) == 0,
             "timestamp_valid_all": len(valid) == len(records) and len(records) > 0,
@@ -334,7 +451,7 @@ def capture_camera_only(
         validation_failures = [k for k, ok in validation_checks.items() if not ok]
         validation_passed = not validation_failures
         summary = {
-            "schema": "camera_only_field_capture_v3",
+            "schema": "camera_only_field_capture_v4",
             "out_dir": str(out.resolve()),
             "requested_frames": n_frames,
             "received_frames": len(records),
@@ -346,6 +463,20 @@ def capture_camera_only(
             "timestamp_valid_frames": len(valid),
             "drop_flags": len(gaps),
             "period_actual_s": actual_period,
+            "period_expected_s": expected_period,
+            "period_tolerance_s": period_tolerance,
+            "interval_count_expected": expected_intervals,
+            "interval_count_comparable": comparable_intervals,
+            "timestamp_frequency_hz": timestamp_frequency_hz,
+            "timestamp_frequency_ok": timestamp_frequency_ok,
+            "max_interval_deviation_s": max_interval_deviation_s,
+            "max_interval_deviation_frames": max_interval_deviation_frames,
+            "interval_failures": interval_failures,
+            "failed_interval_frames": sorted(interval_failure_frames),
+            "roi_returned": roi,
+            "roi_readback_ok": roi_readback_ok,
+            "image_shape_ok": image_shape_ok,
+            "image_shape": image_shape,
             "configured_period_s": configured_period_s,
             "configured_exposure_readback_s": configured_exposure_s,
             "h5_metadata_verified": h5_metadata_verified,

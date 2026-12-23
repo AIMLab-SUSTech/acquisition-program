@@ -1332,7 +1332,14 @@ def write_sync_outputs(
         e["reconstruction_valid"] = bool(m and m.get("reconstruction_valid"))
         e["reconstruction_reason"] = m.get("reconstruction_reason", "") if m else ""
         e["h5_file_verified"] = m.get("h5_file_verified") if m else None
-        e["export_ready"] = bool(m and m.get("export_ready"))
+        e["image_export_ready"] = bool(m and m.get("export_ready"))
+        e["motion_export_ready"] = bool(
+            e["image_export_ready"] and e.get("motion_valid")
+        )
+        # For motion_estimate.csv export_ready is the motion-compensation gate.
+        # Image/file export remains frame_position_map.export_ready and
+        # image_export_ready on this row.
+        e["export_ready"] = e["motion_export_ready"]
 
     tick_all = [f for f in fr if f.get("camera_timestamp_ticks") is not None]
     gap_count = sum(1 for f in fr if f.get("dropped_frame_flag"))
@@ -1431,6 +1438,12 @@ def write_sync_outputs(
         "paired_frames": len(paired),
         "unpaired_frames": len(mapping) - len(paired),
         "motion_estimates_valid": len(motion_valid),
+        "motion_estimates_image_export_ready": sum(
+            1 for e in estimates if e.get("image_export_ready")
+        ),
+        "motion_estimates_motion_export_ready": sum(
+            1 for e in estimates if e.get("motion_export_ready")
+        ),
         "frame_latch_count_match": len(fr) == len(la) if mode == "camera_timestamp_xps_latch" else None,
         "pairing_delta": anchor_info.get("delta"),
         "pairing_scope": anchor_info.get("scope"),
@@ -1491,7 +1504,8 @@ def write_sync_outputs(
         "displacement_x_mm", "displacement_y_mm", "calibration_latency_s",
         "edge", "method", "motion_valid",
         "reconstruction_valid", "reconstruction_reason",
-        "h5_file_verified", "export_ready", "reason",
+        "h5_file_verified", "image_export_ready", "motion_export_ready",
+        "export_ready", "reason",
     ]
     _write_csv(out / "motion_estimate.csv", estimates, est_fields)
     (out / "sync_quality_report.json").write_text(

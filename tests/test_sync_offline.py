@@ -224,6 +224,76 @@ class SyncOfflineProcessTests(unittest.TestCase):
             self.assertTrue(manifest["h5_validation"]["checked"])
             self.assertEqual(manifest["h5_validation"]["row_count"], 2)
 
+    def test_frame_with_different_directory_same_h5_name_is_not_verified(self):
+        import h5py
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            with h5py.File(raw / "scandata.h5", "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype="uint16")
+            frames_path = raw / "camera_frames.csv"
+            with frames_path.open(encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+            rows[1]["filename"] = "different_scan/scandata.h5#row=1"
+            with frames_path.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows(rows)
+            report = process_offline(raw, d / "out", make_cfg(d))
+            self.assertEqual(report["paired_frames"], 3)
+            self.assertEqual(report["camera_frames_reconstructable"], 2)
+            self.assertTrue(any(
+                "h5_file_missing:different_scan/scandata.h5" in e
+                for e in report["errors"]
+            ))
+            map_rows = list(csv.DictReader(
+                (d / "out" / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertEqual([r["reconstruction_valid"] for r in map_rows],
+                             ["True", "False", "True"])
+
+    def test_directory_qualified_h5_must_match_its_full_path(self):
+        import h5py
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            (raw / "different_scan").mkdir()
+            with h5py.File(raw / "different_scan" / "scandata.h5", "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype="uint16")
+            with h5py.File(raw / "scandata.h5", "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype="uint16")
+            frames_path = raw / "camera_frames.csv"
+            with frames_path.open(encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+            rows[1]["filename"] = "different_scan/scandata.h5#row=1"
+            with frames_path.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows(rows)
+            report = process_offline(raw, d / "out", make_cfg(d))
+            self.assertEqual(report["camera_frames_reconstructable"], 3)
+            self.assertEqual(report["errors"], [])
+
+    def test_motion_export_requires_valid_motion_but_image_export_remains(self):
+        import h5py
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            with h5py.File(raw / "scandata.h5", "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype="uint16")
+            report = process_offline(raw, d / "out", make_cfg(d, velocity=False))
+            self.assertEqual(report["paired_frames"], 3)
+            self.assertEqual(report["motion_estimates_valid"], 0)
+            self.assertEqual(report["motion_estimates_image_export_ready"], 3)
+            self.assertEqual(report["motion_estimates_motion_export_ready"], 0)
+            motion_rows = list(csv.DictReader(
+                (d / "out" / "motion_estimate.csv").open(encoding="utf-8")))
+            self.assertTrue(all(r["image_export_ready"] == "True" for r in motion_rows))
+            self.assertTrue(all(r["export_ready"] == "False" for r in motion_rows))
+            self.assertTrue(all(r["motion_export_ready"] == "False" for r in motion_rows))
+            map_rows = list(csv.DictReader(
+                (d / "out" / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertTrue(all(r["export_ready"] == "True" for r in map_rows))
+
     def test_explicit_missing_h5_does_not_fallback_to_default(self):
         import h5py
         import numpy as np

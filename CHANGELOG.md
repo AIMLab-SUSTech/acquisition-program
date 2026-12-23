@@ -1,5 +1,24 @@
 # 变更记录
 
+## v1.4.39
+
+修正第五次复核问题，强化仅相机入口的人工验收字段与运动导出语义。
+
+- 仅相机入口时间戳间隔改为双向容差（默认 max(50 µs, 1% 回读周期)）：
+  要求 N-1 个可验证间隔；频率必须有效且一致；同一次连续采集 segment 变化
+  不再跳过，记录最大偏差、失败帧和逐间隔失败原因；tick 统计不再忽略 segment
+  变化。正常 11.725 ms 对 11.73 ms 通过，5.865 ms 与全不同 segment 拒绝。
+- 仅相机入口核对请求 ROI、硬件 ROI 回读与每帧图像形状；ROI/形状异常写入
+  capture_summary 与 acquisition_config，并阻断 validation_passed。
+- 离线 H5 归属支持带目录目标：按完整相对/绝对路径核对，不再仅按 basename
+  回退；保留纯文件名兼容和显式 h5_path_map 迁移。不同目录同名文件只有
+  实际路径匹配的帧可验证。
+- motion_estimate.csv 的 export_ready 改为运动补偿导出语义，新增
+  image_export_ready 与 motion_export_ready；无速度时图像仍可导出
+  （frame_position_map.export_ready=true），运动表 export_ready=false；
+  质量报告增加 motion_estimates_image_export_ready /
+  motion_estimates_motion_export_ready 计数。
+
 ## v1.4.38
 
 修正第四次复核发现的四项问题，并完善仅相机实机入口质量门。
