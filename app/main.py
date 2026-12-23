@@ -22,6 +22,7 @@ from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QThread, QElapsedTimer
 # 导入 UI 定义
 from UI import ModernUI
 from position_trace import PositionTraceRecorder
+from sync.pipeline import write_sync_outputs as write_sync_outputs_fn
 from pvt_trajectory import generate_flyscan
 from r2_paths import get_r2_info, load_r2, r2_cases
 from laser_controller import LaserController, LaserError
@@ -766,6 +767,8 @@ class FlyScanWorker(QThread):
         self.accel_mm_s2 = float(accel_mm_s2 or 0.0)
         self.guard_mm = float(guard_mm or 0.0)
         self._prev_accel = None
+        self.frame_meta: list[dict] = []
+        self.turn_events: list[dict] = []
         self.camera = camera
         self.motion = motion
         self.scanner = scanner
@@ -911,6 +914,10 @@ class FlyScanWorker(QThread):
         return img if img.dtype == np.uint16 else img.astype(np.uint16), raw_for_tiff
 
     # --- 运动 ---
+    def _camera_timing_snapshot(self):
+        timing = getattr(self.camera, "last_timing", None)
+        return dict(timing) if isinstance(timing, dict) else None
+
     def _apply_fly_speed(self):
         if hasattr(self.motion, "set_axis_velocity"):
             try:
@@ -1159,6 +1166,7 @@ class FlyScanWorker(QThread):
                 while self.is_running:
                     raw = self.camera.read_newest_image()
                     frame_host = time.perf_counter()
+                    cam_timing = self._camera_timing_snapshot()
                     line_last_frame_host = frame_host
                     if self._trace is not None:
                         # 相机硬件时间戳（PCO timestamp bcd）优先，主机时刻作对照。
@@ -1174,6 +1182,7 @@ class FlyScanWorker(QThread):
                             cam_epoch=cam_ts,
                             counter=cam_no,
                         )
+                    saved_ok = False
                     if self.frame_sink is not None:
                         lx, ly = self._approx_logical_position()
                         # 采集线程只裁剪，不做暗场减法；减法留给写盘线程，
@@ -1181,9 +1190,10 @@ class FlyScanWorker(QThread):
                         raw_crop = self._crop(raw)
                         if raw_crop is None:
                             raise RuntimeError("图像裁剪失败")
-                        if not self.frame_sink.submit(
+                        saved_ok = bool(self.frame_sink.submit(
                             raw_crop, raw_crop, lx, ly, idx, frame_host
-                        ):
+                        ))
+                        if not saved_ok:
                             self.log_signal.emit(
                                 "飞扫写盘队列已满，本帧未提交", "warning"
                             )
@@ -1195,6 +1205,13 @@ class FlyScanWorker(QThread):
                             img, lx, ly, idx, frame_host, raw_for_tiff
                         )
                         preview_img = img
+                        saved_ok = True
+                    if saved_ok:
+                        self.frame_meta.append({
+                            "idx": int(idx), "line": int(line),
+                            "direction": int(line_dir), "segment": "raster",
+                            "t": float(frame_host), "timing": cam_timing,
+                        })
                     if idx % self.preview_every == 0:
                         self.preview_signal.emit(
                             preview_img, lx, ly, idx, frame_host
@@ -1229,13 +1246,15 @@ class FlyScanWorker(QThread):
                             counter=getattr(self.camera, "last_image_counter", None),
                         )
                     tail_lx, tail_ly = self._approx_logical_position()
+                    tail_timing = self._camera_timing_snapshot()
+                    tail_saved = False
                     if self.frame_sink is not None:
                         tail_crop = self._crop(tail_raw)
                         if tail_crop is not None:
-                            self.frame_sink.submit(
+                            tail_saved = bool(self.frame_sink.submit(
                                 tail_crop, tail_crop, tail_lx, tail_ly, idx,
                                 tail_host,
-                            )
+                            ))
                             idx += 1
                     else:
                         tail_img, tail_raw_tiff = self._prepare_frame(tail_raw)
@@ -1244,6 +1263,13 @@ class FlyScanWorker(QThread):
                             tail_host, tail_raw_tiff,
                         )
                         idx += 1
+                        tail_saved = True
+                    if tail_saved:
+                        self.frame_meta.append({
+                            "idx": int(idx - 1), "line": int(line),
+                            "direction": int(line_dir), "segment": "raster_tail",
+                            "t": float(tail_host), "timing": tail_timing,
+                        })
                 except Exception as exc:  # noqa: BLE001
                     self.log_signal.emit(f"行尾补读帧失败: {exc}", "warning")
                 frames = idx
@@ -1385,6 +1411,7 @@ class PVTFlyScanWorker(FlyScanWorker):
         self.frame_meta.append({
             "idx": idx, "line": 0, "direction": 0,
             "segment": "pvt", "t": float(host),
+            "timing": self._camera_timing_snapshot(),
         })
         if idx % self.preview_every == 0:
             self.preview_signal.emit(raw_crop, lx, ly, idx, host)
@@ -1591,6 +1618,7 @@ class PVTFlyScanWorker(FlyScanWorker):
         self.frame_meta.append({
             "idx": idx, "line": int(line), "direction": int(direction),
             "segment": str(segment), "t": float(host),
+            "timing": self._camera_timing_snapshot(),
         })
         if idx % self.preview_every == 0:
             self.preview_signal.emit(raw_crop, lx, ly, idx, host)
@@ -2132,6 +2160,9 @@ class LogicWindow(ModernUI):
         self.spin_fly_period.valueChanged.connect(self._apply_fly_period)
         self.btn_fly_period_min.clicked.connect(self._use_min_fly_period)
         self.combo_fly_path.currentIndexChanged.connect(self._on_fly_path_changed)
+        self._sync_status_timer = QTimer(self)
+        self._sync_status_timer.setInterval(500)
+        self._sync_status_timer.timeout.connect(self._refresh_sync_status)
         self._update_fly_calc()
 
         # 飞扫曝光直接下发相机（防抖 250 ms），方便在预览里实时看光子数
@@ -4659,9 +4690,29 @@ class LogicWindow(ModernUI):
             self.log_error("无法停止实时取帧，扫描未启动")
             return
         try:
+            self._sync_prepare_for_scan(fly_settings)
+        except Exception as sync_exc:
+            self._sync_state = None
+            self._restore_live_preview_after_scan()
+            self.btn_cap.setEnabled(True)
+            self.btn_cap.setText("🔴 采集")
+            self.log_error(f"同步采集准备失败，未启动扫描: {sync_exc}")
+            return
+        try:
             self.worker.start()
             self._phase_mark("worker_started")
         except Exception as e:
+            state = getattr(self, "_sync_state", None) or {}
+            latch = state.get("latch")
+            if latch is not None:
+                try:
+                    latch.cleanup()
+                except Exception:
+                    pass
+            self._sync_state = None
+            timer = getattr(self, "_sync_status_timer", None)
+            if timer is not None:
+                timer.stop()
             self._restore_live_preview_after_scan()
             self.btn_cap.setEnabled(True)
             self.btn_cap.setText("🔴 采集")
@@ -5642,6 +5693,11 @@ class LogicWindow(ModernUI):
         self._close_scan_writer()
         result = self._finalize_scan_h5(success, message)
         self._phase_mark("h5_finalized")
+        try:
+            self._sync_finalize_after_scan()
+        except Exception as sync_exc:
+            self.log_error(f"同步数据收尾失败: {sync_exc}")
+        self._phase_mark("sync_finalized")
         self._write_phase_timeline()
         self._phase_mark("data_available")
         written = int(result.get("frames", 0))
@@ -6473,6 +6529,345 @@ class LogicWindow(ModernUI):
         except Exception:
             pass
         self._update_fly_calc()
+
+    def _sync_mode(self) -> str:
+        combo = getattr(self, "combo_sync_mode", None)
+        if combo is None:
+            return "legacy"
+        return {0: "legacy", 1: "camera_timestamp", 2: "camera_timestamp_xps_latch"}.get(
+            combo.currentIndex(), "legacy"
+        )
+
+    def _refresh_sync_status(self, final_text=None):
+        label = getattr(self, "lbl_sync_status", None)
+        if label is None:
+            return
+        if final_text is not None:
+            label.setText(final_text)
+            return
+        state = getattr(self, "_sync_state", None)
+        if not state:
+            return
+        try:
+            cam = self.camera
+            log = list(getattr(cam, "timing_log", []) or [])
+            n_recv = len(log)
+            n_ts = sum(1 for t in log if t.get("camera_timestamp_ticks") is not None)
+            n_bad = sum(
+                1 for t in log
+                if (not t.get("frame_valid", True)) or t.get("dropped_frame_flag")
+            )
+            worker = getattr(self, "worker", None)
+            n_saved = len(getattr(worker, "frame_meta", []) or [])
+            fps = 0.0
+            exp_ms = 0.0
+            for t in reversed(log):
+                dt = t.get("frame_interval_s")
+                if dt and dt > 0:
+                    fps = 1.0 / float(dt)
+                    break
+            for t in reversed(log):
+                if t.get("exposure_time_actual_s"):
+                    exp_ms = float(t["exposure_time_actual_s"]) * 1000.0
+                    break
+            latch_txt = (
+                "锁存：运行中"
+                if state.get("latch") is not None
+                else "锁存：未启用"
+            )
+            label.setText(
+                f"同步 {state.get('mode')}：接收 {n_recv}，保存 {n_saved}，"
+                f"时间戳 {n_ts}，异常 {n_bad}；实际曝光 {exp_ms:.3f} ms，"
+                f"帧率 {fps:.2f} fps；{latch_txt}"
+            )
+        except Exception as exc:
+            label.setText(f"同步状态刷新失败: {exc}")
+
+    def _sync_prepare_for_scan(self, fly_settings):
+        """Prepare camera metadata (and optionally XPS latch) before worker start."""
+        mode = self._sync_mode()
+        self._sync_state = None
+        if mode == "legacy":
+            timer = getattr(self, "_sync_status_timer", None)
+            if timer is not None:
+                timer.stop()
+            label = getattr(self, "lbl_sync_status", None)
+            if label is not None:
+                label.setText("同步：旧模式（不写 sync/）")
+            cam = self.camera
+            if getattr(cam, "_metadata_enabled", False) and hasattr(cam, "set_metadata_enabled"):
+                try:
+                    with self.camera_lock:
+                        cam.set_metadata_enabled(False)
+                except Exception as exc:
+                    self.log_warning(f"关闭相机时间戳元数据失败: {exc}")
+            return
+        if not getattr(self, "_scan_is_fly", False):
+            raise RuntimeError("同步模式当前仅支持飞扫/飞行扫描")
+        cam = self.camera
+        if not hasattr(cam, "set_metadata_enabled") or not hasattr(cam, "reset_timing_session"):
+            raise RuntimeError("当前相机驱动不支持 SDK3 时间戳元数据，禁止静默降级")
+        with self.camera_lock:
+            info = cam.set_metadata_enabled(True)
+            cam.reset_timing_session()
+        read_back = info or {}
+        if not read_back.get("metadata_enabled_readback"):
+            raise RuntimeError("MetadataEnable 回读失败，拒绝进入时间戳模式")
+        if not read_back.get("metadata_timestamp_readback"):
+            raise RuntimeError("MetadataTimestamp 回读失败，拒绝进入时间戳模式")
+        if not read_back.get("timestamp_clock_frequency_hz"):
+            raise RuntimeError("TimestampClockFrequency 回读无效，拒绝进入时间戳模式")
+        state = {
+            "mode": mode,
+            "camera_info": read_back,
+            "planned_frames": int(getattr(self, "_fly_planned_total", 0) or 0),
+            "latch": None,
+            "latch_event_id": None,
+            "latch_nb_points": None,
+            "errors": [],
+            "warnings": [],
+        }
+        if mode == "camera_timestamp_xps_latch":
+            try:
+                # 锁存就绪前先让相机停止并稳定输出，再配置/启动外部采集。
+                with self.camera_lock:
+                    stop_cam = getattr(cam, "stop_acquisition", None)
+                    if callable(stop_cam):
+                        stop_cam()
+                from sync.xps_latch import XpsDriverTransport, XpsExternalLatch
+
+                motion = self.motion
+                xps = getattr(motion, "xps", None)
+                if xps is None:
+                    raise RuntimeError("XPS 未连接，无法启用外部锁存")
+                pos_x = motion.axis_stage(0)
+                pos_y = motion.axis_stage(1)
+                if not pos_x or not pos_y:
+                    raise RuntimeError("无法确定物理 X/Y 轴名，不能启用外部锁存")
+                planned = max(1, int(state["planned_frames"] or 1))
+                transport = XpsDriverTransport(xps._xps, xps._sid)
+                latch = XpsExternalLatch(transport, (pos_x, pos_y))
+                nb_points = min(
+                    int(getattr(latch, "max_points", 499999)),
+                    max(planned + 256, int(planned * 1.2) + 64),
+                )
+                if planned >= int(getattr(latch, "max_points", 499999)):
+                    raise RuntimeError(
+                        f"预计 {planned} 帧超出外部锁存容量上限 {getattr(latch, 'max_points', None)}"
+                    )
+                latch.configure(nb_points)
+                state["latch"] = latch
+                state["latch_nb_points"] = int(nb_points)
+                state["latch_positioners"] = [pos_x, pos_y]
+                event_id = latch.start()
+                state["latch_event_id"] = int(event_id)
+                self.log_info(
+                    f"XPS 外部锁存已启动: event={event_id}, axes={pos_x}/{pos_y}, "
+                    f"points={nb_points}, divisor=1"
+                )
+            except Exception:
+                latch = state.get("latch")
+                if latch is not None:
+                    try:
+                        latch.cleanup()
+                    except Exception:
+                        pass
+                raise
+        state["camera_info"] = cam.metadata_info() if hasattr(cam, "metadata_info") else read_back
+        self._sync_state = state
+        timer = getattr(self, "_sync_status_timer", None)
+        if timer is not None:
+            timer.start()
+        self._refresh_sync_status()
+        self.log_info(
+            f"同步模式: {mode}; 相机元数据回读={read_back.get('metadata_enabled_readback')}, "
+            f"timestamp={read_back.get('metadata_timestamp_readback')}, "
+            f"clock={read_back.get('timestamp_clock_frequency_hz')} Hz"
+        )
+
+    def _sync_finalize_after_scan(self):
+        state = getattr(self, "_sync_state", None)
+        if not state:
+            return
+        self._sync_state = None
+        timer = getattr(self, "_sync_status_timer", None)
+        if timer is not None:
+            timer.stop()
+        mode = state.get("mode")
+        errors = list(state.get("errors") or [])
+        warnings = list(state.get("warnings") or [])
+        latches = []
+        latch = state.get("latch")
+        latch_stop = None
+        latch_read = None
+        latch_cleanup = None
+        if latch is not None:
+            try:
+                latch_stop = latch.stop_and_save()
+            except Exception as exc:
+                errors.append(f"latch_stop_and_save: {exc}")
+            try:
+                latch_read = latch.read_all(allow_partial=True)
+                for row in latch_read.rows:
+                    latches.append({
+                        "latch_index": int(row.index),
+                        "raw_x": row.raw_x,
+                        "raw_y": row.raw_y,
+                        "x_unit": "controller_raw_uncalibrated",
+                        "y_unit": "controller_raw_uncalibrated",
+                        "edge_state": "unknown",
+                        "edge": "unknown",
+                        "valid": True,
+                        "status": "read_ok; edge_not_calibrated; has_timestamp=false",
+                        "source": "xps_external_latch",
+                    })
+                if getattr(latch_read, "issues", None):
+                    errors.extend(
+                        f"latch_issue[{issue.index}]: {issue.kind}: {issue.message}"
+                        for issue in latch_read.issues
+                    )
+                if getattr(latch_read, "truncated", False):
+                    errors.append("latch_read_truncated")
+            except Exception as exc:
+                errors.append(f"latch_read: {exc}")
+            try:
+                latch_cleanup = latch.cleanup()
+                ok_value = getattr(latch_cleanup, "ok", True)
+                if callable(ok_value):
+                    ok_value = ok_value()
+                if not ok_value:
+                    warnings.append(f"latch_cleanup_not_ok: {latch_cleanup.to_dict()}")
+            except Exception as exc:
+                errors.append(f"latch_cleanup: {exc}")
+            self.log_info(
+                f"XPS 外部锁存收尾: rows={len(latches)}, stop={getattr(latch_stop, 'to_dict', lambda: latch_stop)()}, "
+                f"cleanup={getattr(latch_cleanup, 'to_dict', lambda: latch_cleanup)()}"
+            )
+        cam = self.camera
+        timing_log = list(getattr(cam, "timing_log", []) or [])
+        if not timing_log:
+            errors.append("camera_timing_log_empty")
+        worker = getattr(self, "worker", None)
+        meta_by_frame = {}
+        for meta in getattr(worker, "frame_meta", []) or []:
+            t = meta.get("timing")
+            if isinstance(t, dict) and t.get("frame_index") is not None:
+                meta_by_frame[int(t["frame_index"])] = meta
+        base = int(getattr(self, "_session_frame_start", 0) or 0)
+        tiff_enabled = False
+        try:
+            tiff_enabled = bool(self._save_raw_frames_enabled())
+        except Exception:
+            pass
+        frames = []
+        matched_saved = 0
+        for t in timing_log:
+            rec = dict(t)
+            fi = rec.get("frame_index")
+            meta = meta_by_frame.get(int(fi)) if fi is not None else None
+            rec["valid"] = bool(rec.get("frame_valid", True))
+            rec["status"] = str(rec.get("status") or "")
+            if meta is not None:
+                idx = int(meta.get("idx", 0))
+                gidx = base + idx
+                rec["saved_index"] = gidx
+                rec["filename"] = (
+                    f"raw_data/scan_{gidx:03d}.tif" if tiff_enabled
+                    else f"scandata.h5#row={gidx}"
+                )
+                rec["line"] = meta.get("line")
+                rec["direction"] = meta.get("direction")
+                rec["segment"] = meta.get("segment") or rec.get("segment") or "scan"
+                matched_saved += 1
+            else:
+                rec["saved_index"] = None
+                rec["filename"] = ""
+                rec["status"] = (rec["status"] + ";not_saved_or_warmup").strip(";")
+            frames.append(rec)
+        if matched_saved == 0 and timing_log:
+            errors.append("no_saved_frames_matched_to_camera_timing")
+        if mode == "camera_timestamp_xps_latch" and not latches:
+            errors.append("no_latch_rows")
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        try:
+            camera_config_after = cam.metadata_info() if hasattr(cam, "metadata_info") else None
+        except Exception as exc:
+            camera_config_after = {"readback_error": str(exc)}
+        sync_dir = os.path.join(self.save_dir, "sync")
+        if os.path.exists(sync_dir):
+            sync_dir = os.path.join(self.save_dir, f"sync_{timestamp}")
+        config = {
+            "software_version": APP_VERSION,
+            "sync_mode": mode,
+            "scan_is_fly": True,
+            "fly_path_mode": getattr(self, "_fly_path_mode", None),
+            "r2_case": (self._fly_r2_case() if hasattr(self, "_fly_r2_case") else None),
+            "planned_frames": state.get("planned_frames"),
+            "camera_config": state.get("camera_info"),
+            "camera_config_after": camera_config_after,
+            "latch": {
+                "nb_points": state.get("latch_nb_points"),
+                "event_id": state.get("latch_event_id"),
+                "positioners": state.get("latch_positioners"),
+                "divisor": 1,
+                "rows_returned": len(latches),
+                "stop_result": getattr(latch_stop, "to_dict", lambda: latch_stop)(),
+                "cleanup_result": getattr(latch_cleanup, "to_dict", lambda: latch_cleanup)(),
+            },
+            "calibration": {
+                "edge": "unknown", "latency_s": None, "calibrated": False,
+            },
+            "limitations": [
+                "camera timestamp physical edge/latency not field-calibrated",
+                "external latch has no controller timestamp; pairing requires evidence",
+                "equal frame/latch counts are not pairing evidence",
+            ],
+        }
+        try:
+            report = write_sync_outputs_fn(
+                sync_dir,
+                mode=mode,
+                config=config,
+                frames=frames,
+                latches=latches,
+                anchors=None,
+                calibration=config["calibration"],
+                errors=errors,
+                conclusion=(
+                    "diagnostic_capture_only_unpaired_until_calibrated"
+                    if mode == "camera_timestamp_xps_latch"
+                    else "camera_timestamp_only"
+                ),
+            )
+            self.log_info(
+                f"同步数据已写入 {sync_dir}: frames={report.get('camera_frames_total')}, "
+                f"latches={report.get('latch_records')}, paired={report.get('paired_frames')}, "
+                f"errors={len(report.get('errors', []))}"
+            )
+        except Exception as exc:
+            self.log_error(f"同步数据写盘失败 ({sync_dir}): {exc}")
+            errors.append(f"sync_write_failed: {exc}")
+            self._refresh_sync_status(
+                final_text=f"同步 {mode} 写盘失败: {exc}；接收 {len(frames)}，保存匹配 {matched_saved}，锁存 {len(latches)}"
+            )
+            raise
+        try:
+            h5_path = os.path.join(self.save_dir, self.current_scan_h5_name)
+            if os.path.exists(h5_path):
+                with h5py.File(h5_path, "r+") as f:
+                    f.attrs["sync_mode"] = str(mode)
+                    f.attrs["sync_dir"] = os.path.relpath(sync_dir, self.save_dir)
+        except Exception as exc:
+            self.log_warning(f"写入 H5 同步元数据失败: {exc}")
+        self._refresh_sync_status(
+            final_text=(
+                f"同步 {mode} 完成：接收 {report.get('camera_frames_total')}，"
+                f"保存匹配 {report.get('camera_frames_saved')}，"
+                f"时间戳有效 {report.get('camera_frames_valid')}，"
+                f"锁存 {report.get('latch_records')}，配对 {report.get('paired_frames')}，"
+                f"异常 {len(report.get('errors', []))}；{sync_dir}"
+            )
+        )
 
     def _on_fly_path_changed(self, *args):
         """选择 R2 预验证轨迹时固定其物理轴序和名义参数。"""

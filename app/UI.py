@@ -600,6 +600,20 @@ class ModernUI(QMainWindow):
         self.spin_fly_guard.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.spin_fly_guard.setToolTip("新模式下匀速段两侧各保留的保护段")
         form.addRow("保护段:", self.spin_fly_guard)
+        self.combo_sync_mode = self.mk_combo([
+            "旧模式（不写同步）",
+            "仅相机时间戳",
+            "相机时间戳 + XPS外部锁存",
+        ])
+        self.combo_sync_mode.setToolTip(
+            "旧模式保持原行为；后两种模式在实验目录写 sync\\；"
+            "XPS锁存需现场完成信号调理与电气验收后才可使用"
+        )
+        form.addRow("同步模式:", self.combo_sync_mode)
+        self.lbl_sync_status = QLabel("同步：旧模式")
+        self.lbl_sync_status.setWordWrap(True)
+        self.lbl_sync_status.setStyleSheet("color: #666;")
+        form.addRow("同步状态:", self.lbl_sync_status)
 
         self.spin_fly_exposure = QDoubleSpinBox()
         self.spin_fly_exposure.setRange(0.001, 10000.0)

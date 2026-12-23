@@ -1,5 +1,19 @@
 # 变更记录
 
+## v1.4.34
+
+接入 Zyla SDK3 相机时间戳与 XPS-D 外部锁存同步采集（默认旧模式不变）。
+
+- UI 飞扫参数新增“同步模式”：旧模式（默认）/仅相机时间戳/相机时间戳+XPS外部锁存。
+- Andor 驱动新增 SDK3 MetadataEnable/MetadataTimestamp 开启与回读、ImageSizeBytes 缓冲、
+  变长元数据解析、相机 ticks/频率/曝光/主机诊断时间；旧模式继续使用原图像路径。
+- 飞扫 worker 记录逐帧相机时序；实验结束在本地 sync\ 写：
+  cquisition_config.json、camera_frames.csv、xps_external_latch.csv、
+  rame_position_map.csv、motion_estimate.csv、sync_quality_report.json、sync_log.txt。
+- XPS 外部锁存适配层（app/sync）：ExternalLatchPosition 两轴、Divisor=1、
+  事件/计数/批读/停止清理；仅配对证据充分时配对，等计数不视为证据；默认不填未标定坐标。
+- 新增离线测试：camera_timestamp / xps_latch / pipeline / Andor 驱动 / 主程序集成；
+  当前未做真实相机/XPS 硬件验证。
 ## v1.4.33
 
 飞扫新“逐行往返（匀速范围+加速保护）”模式和慢轴步长+步数设置。

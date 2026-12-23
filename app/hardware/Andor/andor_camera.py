@@ -305,6 +305,18 @@ class AndorCamera(Camera):
         self._preamp_mode = ""
         self._readout_rate = ""
         self._readout_mode = ""
+        # SDk3 timestamp metadata (off by default; old mode remains default).
+        self._metadata_enabled = False
+        self._timing_hz: float | None = None
+        self._timing_exposure: float | None = None
+        self._timing_period: float | None = None
+        self.last_timing: dict | None = None
+        self.last_timestamp_s: float | None = None
+        self._received = 0
+        self._segment = -1
+        self._prev_ticks: int | None = None
+        self._wait_host_ns: int | None = None
+        self.timing_log: list[dict] = []
 
         self._at, self._sdk_dir = _load_backend(sdk_dir)
         self._initialise_library()
@@ -393,6 +405,116 @@ class AndorCamera(Camera):
                 continue
         return info
 
+    def metadata_info(self) -> dict:
+        """Read back metadata/timing configuration without changing hardware."""
+        info = {
+            "metadata_enabled": bool(self._metadata_enabled),
+            "metadata_timestamp": False,
+            "timestamp_clock_frequency_hz": self._timing_hz,
+            "exposure_time_actual_s": self._timing_exposure,
+            "frame_period_actual_s": self._timing_period,
+            "width": self._width,
+            "height": self._height,
+            "stride": self._stride,
+            "image_payload_bytes": self._stride * self._height,
+            "buffer_size_bytes": self._buffer_size,
+            "metadata_bytes": max(0, self._buffer_size - self._stride * self._height),
+            "segment": self._segment,
+            "last_timing": dict(self.last_timing) if self.last_timing else None,
+        }
+        for key, getter in (
+            ("metadata_enabled_readback", lambda: self._get_bool("MetadataEnable")),
+            ("metadata_timestamp_readback", lambda: self._get_bool("MetadataTimestamp")),
+            ("timestamp_clock_frequency_readback", lambda: self._get_int("TimestampClockFrequency")),
+            ("exposure_time_readback_s", lambda: self._get_float("ExposureTime")),
+            ("frame_rate_readback", lambda: self._get_float("FrameRate")),
+            ("image_size_bytes_readback", lambda: self._get_int("ImageSizeBytes")),
+        ):
+            try:
+                info[key] = getter()
+            except Exception as exc:
+                info[key] = None
+                info.setdefault("readback_errors", {})[key] = str(exc)
+        for key, feature in (
+            ("pixel_encoding", "PixelEncoding"),
+            ("trigger_mode", "TriggerMode"),
+            ("cycle_mode", "CycleMode"),
+            ("readout_rate", "PixelReadoutRate"),
+        ):
+            try:
+                info[key] = self._enum_current(feature)
+            except Exception:
+                pass
+        info["software_metadata_mode"] = "sdk3_metadata_timestamp" if self._metadata_enabled else "legacy_no_metadata"
+        return info
+
+    def set_metadata_enabled(self, enabled: bool, timestamp: bool = True) -> dict:
+        """Enable SDK3 per-frame metadata (requires a stop/set/restart cycle).
+
+        Raises on any unsupported feature or failed readback; never silently
+        downgrades to the legacy image layout.
+        """
+        wanted = bool(enabled)
+        if wanted and not (self._is_implemented("MetadataEnable") and self._is_implemented("MetadataTimestamp")):
+            raise RuntimeError("Andor SDK/相机不支持 MetadataEnable/MetadataTimestamp")
+        was_grabbing = bool(self.is_grabbing)
+        if was_grabbing:
+            self._stop_quietly()
+        try:
+            if wanted:
+                self._set_bool("MetadataEnable", True)
+                self._set_bool("MetadataTimestamp", True)
+                if not self._get_bool("MetadataEnable"):
+                    raise RuntimeError("MetadataEnable 回读为 False")
+                if not self._get_bool("MetadataTimestamp"):
+                    raise RuntimeError("MetadataTimestamp 回读为 False")
+                hz = self._get_int("TimestampClockFrequency")
+                if hz <= 0:
+                    raise RuntimeError(f"TimestampClockFrequency 无效: {hz}")
+                self._metadata_enabled = True
+                self._timing_hz = float(hz)
+                self._timing_exposure = self._get_float("ExposureTime")
+                self._timing_period = 1.0 / self._get_float("FrameRate")
+                self._received = 0
+                self._prev_ticks = None
+                self._segment = -1
+                self.last_timing = None
+                self.timing_log = []
+            else:
+                self._set_bool("MetadataEnable", False)
+                if self._get_bool("MetadataEnable"):
+                    raise RuntimeError("MetadataEnable 回读仍为 True")
+                self._metadata_enabled = False
+                self._timing_hz = None
+                self._timing_exposure = None
+                self._timing_period = None
+                self.last_timing = None
+            self._refresh_geometry()
+            if self._buffer_size <= 0:
+                raise RuntimeError("ImageSizeBytes 无效")
+            if wanted and self._buffer_size <= self._stride * self._height:
+                raise RuntimeError(
+                    "MetadataEnable 已开启但 ImageSizeBytes 未包含元数据；驱动/HW 不支持该模式"
+                )
+        finally:
+            if was_grabbing:
+                self.start_acquisition()
+        return self.metadata_info()
+
+    def reset_timing_session(self) -> None:
+        """Start a new receive numbering segment (call before a scan)."""
+        self._received = 0
+        self._segment = -1
+        self._prev_ticks = None
+        self.last_timing = None
+        self.last_timestamp_s = None
+        self.timing_log = []
+
+    def read_frame_with_timing(self):
+        """Read one frame and return (image, timing)."""
+        image = self.read_newest_image()
+        return image, (dict(self.last_timing) if self.last_timing else None)
+
     # -- SDK helpers ------------------------------------------------------
     def _check(self, code: int, action: str) -> None:
         if code == AT_SUCCESS:
@@ -414,6 +536,20 @@ class AndorCamera(Camera):
         if self._handle is None:
             raise RuntimeError("Andor 相机未打开或已关闭")
         return self._handle
+
+    def _get_bool(self, feature: str) -> bool:
+        value = ctypes.c_int()
+        self._check(
+            self._at.AT_GetBool(self._require_handle(), feature, ctypes.byref(value)),
+            f"读取 {feature}",
+        )
+        return bool(value.value)
+
+    def _set_bool(self, feature: str, value: bool) -> None:
+        self._check(
+            self._at.AT_SetBool(self._require_handle(), feature, ctypes.c_int(1 if value else 0)),
+            f"设置 {feature}",
+        )
 
     def _get_int(self, feature: str) -> int:
         value = ctypes.c_longlong()
@@ -596,7 +732,16 @@ class AndorCamera(Camera):
         self._width = self._get_int("AOIWidth")
         self._height = self._get_int("AOIHeight")
         self._stride = self._get_int("AOIStride")
-        self._buffer_size = self._stride * self._height
+        base = self._stride * self._height
+        try:
+            image_size = self._get_int("ImageSizeBytes")
+        except Exception:
+            image_size = base
+        if image_size <= 0 or image_size < base:
+            raise RuntimeError(
+                f"Andor ImageSizeBytes 异常: {image_size}, stride*height={base}"
+            )
+        self._buffer_size = int(image_size)
 
     def get_roi_steps(self) -> tuple[int, int]:
         """Zyla 的 AOI 宽/高按 4 px 对齐。"""
@@ -679,6 +824,14 @@ class AndorCamera(Camera):
         if depth != 16:
             mode = getattr(self, "_preamp_mode", None) or "相机未提供 16-bit 档"
             print(f"警告：Andor 当前位深为 {depth}bit，未能切换到 16bit（{mode}）")
+        # 旧模式默认：显式关闭元数据，避免上一个程序留下 MetadataEnable=1
+        # 导致旧 _decode 把元数据尾部当图像。若开启新时序模式，扫描前再启用。
+        if self._is_implemented("MetadataEnable"):
+            self._set_bool("MetadataEnable", False)
+            if self._get_bool("MetadataEnable"):
+                raise RuntimeError("无法将 MetadataEnable 回读为 False，旧模式不安全")
+            self._metadata_enabled = False
+            self._refresh_geometry()
         self.set_ex_time(self._exposure_s)
 
     def _apply_readout_mode(self) -> int:
@@ -860,6 +1013,15 @@ class AndorCamera(Camera):
         相机刚上电时 AOI/stride 可能短时间无效（例如 stride 为 0），
         此时不能直接提交缓冲，否则 AT_QueueBuffer 返回 15（尺寸无效）。
         """
+        if self._metadata_enabled:
+            self._segment += 1
+            self._prev_ticks = None
+            try:
+                self._timing_hz = float(self._get_int("TimestampClockFrequency"))
+                self._timing_exposure = float(self._get_float("ExposureTime"))
+                self._timing_period = 1.0 / float(self._get_float("FrameRate"))
+            except Exception:
+                pass
         self._refresh_geometry()
         if (
             self._width <= 0
@@ -959,6 +1121,8 @@ class AndorCamera(Camera):
         if code == AT_ERR_TIMEDOUT:
             raise TimeoutError("Andor 等待图像超时")
         self._check(code, "等待 Andor 图像")
+        # Record as soon as the SDK returns a filled buffer, before decoding.
+        self._wait_host_ns = time.perf_counter_ns()
         return pointer, int(size.value)
 
     def _read_timeout(self) -> float:
@@ -968,6 +1132,9 @@ class AndorCamera(Camera):
         return max(self._frame_timeout_s, self._exposure_s + 0.5)
 
     def _decode(self, pointer: Any, size: int) -> np.ndarray:
+        if self._metadata_enabled:
+            return self._decode_with_metadata(pointer, size)
+        self.last_timing = None
         if size < 2 or self._stride <= 0:
             raise RuntimeError("Andor 返回了空图像")
         raw = np.ctypeslib.as_array(pointer, shape=(size,))
@@ -976,6 +1143,71 @@ class AndorCamera(Camera):
         rows = words.size // row_length
         image = words.reshape(rows, row_length)
         return image[: self._height, : self._width].copy()
+
+    def _decode_with_metadata(self, pointer: Any, size: int) -> np.ndarray:
+        from sync.camera_timestamp import CameraFrameLayout, SyncMode, parse_frame
+
+        encoding = self._enum_current("PixelEncoding")
+        if encoding != "Mono16":
+            raise RuntimeError(f"时间戳模式要求 Mono16，当前 PixelEncoding={encoding}")
+        layout = CameraFrameLayout(
+            width=self._width,
+            height=self._height,
+            stride_bytes=self._stride,
+            image_size_bytes=self._buffer_size,
+            clock_hz=int(self._timing_hz or 0),
+            nominal_period_s=float(self._timing_period or 0.0),
+            exposure_time_actual_s=float(self._timing_exposure or 0.0),
+            pixel_encoding=encoding,
+        )
+        raw = np.ctypeslib.as_array(pointer, shape=(size,))
+        parsed = parse_frame(
+            memoryview(raw),
+            layout,
+            mode=SyncMode.TIMESTAMP,
+            frame_index=self._received,
+            host_perf_counter_ns=self._wait_host_ns or time.perf_counter_ns(),
+            segment=max(0, self._segment),
+            copy_image=True,
+        )
+        tick = int(parsed.timestamp_ticks)
+        hz = float(self._timing_hz or 0)
+        if hz <= 0:
+            raise ValueError("invalid timestamp clock frequency")
+        delta_s = ((tick - self._prev_ticks) / hz) if self._prev_ticks is not None else float("nan")
+        non_increasing = self._prev_ticks is not None and tick <= self._prev_ticks
+        period = self._timing_period or 0.0
+        dropped = bool(
+            self._prev_ticks is not None
+            and (tick < self._prev_ticks or (
+                self._trigger_mode == "continuous" and period > 0 and delta_s > 1.5 * period
+            ))
+        )
+        self.last_timing = {
+            "frame_index": int(self._received),
+            "camera_timestamp_ticks": tick,
+            "camera_timestamp_ticks_str": str(tick),
+            "camera_timestamp_frequency": hz,
+            "camera_timestamp_s": float(tick) / hz,
+            "host_perf_counter_ns": int(self._wait_host_ns or time.perf_counter_ns()),
+            "exposure_time_actual_s": float(self._timing_exposure or 0.0),
+            "frame_interval_s": delta_s,
+            "frame_valid": not non_increasing,
+            "dropped_frame_flag": dropped,
+            "segment": int(self._segment),
+            "metadata_cids": sorted(c.cid for c in parsed.metadata.chunks),
+            "timestamp_semantics": "unknown_absolute; SDK metadata tick",
+        }
+        self._prev_ticks = tick
+        self._received += 1
+        try:
+            self.timing_log.append(dict(self.last_timing))
+        except AttributeError:
+            pass
+        image = np.frombuffer(parsed.image, dtype="<u2").reshape(
+            self._height, self._stride // 2
+        )[:, : self._width].copy()
+        return image
 
     def read_newest_image(self) -> np.ndarray:
         """Wait for the next frame and return it as ``uint16``.
@@ -1018,10 +1250,12 @@ class AndorCamera(Camera):
                     except TimeoutError:
                         if attempt == 1:
                             raise
-
-        image = self._decode(pointer, size)
-        self._requeue(pointer, size)
-        return image
+        self.last_timing = None
+        try:
+            image = self._decode(pointer, size)
+            return image
+        finally:
+            self._requeue(pointer, self._buffer_size)
 
     def flush_image_queue(self) -> bool:
         """Drop frames captured before the next trigger.
