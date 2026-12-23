@@ -49,17 +49,36 @@ def edge_derivation(derived="start"):
         "derived_edge": derived,
         "evidence": "synthetic FIRE polarity/wiring/device calibration record",
         "device_id": "SYNTHETIC Zyla + XPS-D",
+        "camera_serial": "SYNTH-CAM-001",
+        "controller_id": "SYNTH-XPS-D-001",
+        "input_channel": "GPIO5 Sync Input 1",
         "fireall_polarity": "FIRE falling; conditioned Sync Input 1 rising",
         "wiring": "AUX OUT1 FIRE -> LT1016 -> GPIO5 Sync Input 1",
+        "wiring_version": "wiring-v1",
+        "applicable_scope": "Zyla 5.5 1024 ROI Global 0.4ms + XPS external latch divisor1",
         "validated": True,
     }
 
 
+RAW_IDENTITY = {
+    "camera_config": {"serial": "SYNTH-CAM-001", "model": "SYNTHETIC Zyla 5.5"},
+    "device_id": "SYNTHETIC Zyla + XPS-D",
+    "controller_id": "SYNTH-XPS-D-001",
+    "input_channel": "GPIO5 Sync Input 1",
+    "fireall_polarity": "FIRE falling; conditioned Sync Input 1 rising",
+    "wiring_version": "wiring-v1",
+    "wiring": "AUX OUT1 FIRE -> LT1016 -> GPIO5 Sync Input 1",
+    "applicable_scope": "Zyla 5.5 1024 ROI Global 0.4ms + XPS external latch divisor1",
+}
+
+
 def make_raw(d: Path):
     raw = d / "raw_sync"
+    cfg = {"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic-raw"}
+    cfg.update(RAW_IDENTITY)
     write_sync_outputs(
         raw, mode="camera_timestamp_xps_latch",
-        config={"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic-raw"},
+        config=cfg,
         frames=raw_frames(), latches=raw_latches(),
         nominal_frame_period_s=0.011724845,
     )
@@ -111,9 +130,11 @@ class SyncOfflineProcessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             raw = d / "raw_unknown"
+            raw_cfg = {"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic"}
+            raw_cfg.update(RAW_IDENTITY)
             write_sync_outputs(
                 raw, mode="camera_timestamp_xps_latch",
-                config={"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic"},
+                config=raw_cfg,
                 frames=raw_frames(), latches=raw_latches(edge="unknown"),
                 nominal_frame_period_s=0.011724845,
             )
@@ -140,9 +161,11 @@ class SyncOfflineProcessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             raw = d / "raw_start"
+            raw_cfg = {"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic"}
+            raw_cfg.update(RAW_IDENTITY)
             write_sync_outputs(
                 raw, mode="camera_timestamp_xps_latch",
-                config={"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic"},
+                config=raw_cfg,
                 frames=raw_frames(), latches=raw_latches(edge="start"),
                 nominal_frame_period_s=0.011724845,
             )
@@ -171,6 +194,35 @@ class SyncOfflineProcessTests(unittest.TestCase):
                                 for e in report["errors"]))
             cfg_out = json.loads((d / "out" / "acquisition_config.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg_out["offline_processing"]["latch_capacity"]["configured_nb_points"], 2)
+
+    def test_top_level_and_inner_calibration_version_conflict_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            cfg = make_cfg(d)
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            data["calibration_version"] = "different-top-version"
+            cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["paired_frames"], 0)
+            self.assertEqual(report["motion_estimates_valid"], 0)
+            self.assertTrue(any("calibration_version_mismatch" in e for e in report["errors"]))
+
+    def test_actual_h5_file_row_count_marks_missing_rows(self):
+        import h5py
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            with h5py.File(raw / "scandata.h5", "w") as f:
+                f.create_dataset("data", shape=(2, 2, 2), dtype=np.uint16)
+            cfg = make_cfg(d)
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["camera_frames_reconstructable"], 2)
+            self.assertTrue(any("h5_row_out_of_range" in e for e in report["errors"]))
+            manifest = json.loads((d / "out" / "offline_manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(manifest["h5_validation"]["checked"])
+            self.assertEqual(manifest["h5_validation"]["row_count"], 2)
 
     def test_true_positive_offline_process_and_raw_preservation(self):
         with tempfile.TemporaryDirectory() as d:

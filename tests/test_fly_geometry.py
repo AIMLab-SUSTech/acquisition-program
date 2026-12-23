@@ -34,6 +34,7 @@ def bind_motion_methods(w):
 def worker_stub(motion, **over):
     w = types.SimpleNamespace(
         motion=motion, fly_axis=1, speed_mm_s=50.0,
+        is_swap=False, _x_axis=0, _y_axis=1,
         uniform_mode=True, accel_mm_s2=450.0,
         _prev_velocity=2.5, _prev_accel=600.0,
         _uniform_params_touched=False, _uniform_restore_error="",
@@ -320,6 +321,33 @@ class FlyGeometryTests(unittest.TestCase):
         self.assertTrue(any(level == "error" and "恢复" in msg for level, msg in logs))
         self.assertTrue(w._restore_error)
 
+    def test_pvt_or_r2_refuses_xy_swap_before_motion(self):
+        from PyQt6.QtCore import QCoreApplication
+        app = QCoreApplication.instance() or QCoreApplication([])
+        results = []
+        w = main.PVTFlyScanWorker(
+            camera=object(), motion=object(), scanner=object(),
+            exposure_time_ms=0.4, crop_params=(4, 4, 0, 0),
+            axis_mapping=(True, False, False), fly_axis=1,
+            r2_case="R2", uniform_mode=True,
+        )
+        w.finished_signal.connect(lambda ok, msg: results.append((ok, msg)))
+        w.run()
+        self.assertFalse(results[0][0])
+        self.assertIn("轴交换", results[0][1])
+        self.assertIn("尚未启动运动", results[0][1])
+
+    def test_gui_logical_to_physical_axis_mapping(self):
+        for is_swap in (False, True):
+            stage_widget = types.SimpleNamespace(
+                check_swap=types.SimpleNamespace(isChecked=lambda: is_swap)
+            )
+            w = types.SimpleNamespace(stage_widget=stage_widget)
+            self.assertEqual(main.LogicWindow._physical_axis_for_logical(w, 0),
+                             1 if is_swap else 0)
+            self.assertEqual(main.LogicWindow._physical_axis_for_logical(w, 1),
+                             0 if is_swap else 1)
+
     def test_start_scan_refuses_after_motion_parameter_restore_failure(self):
         errors = []
         w = types.SimpleNamespace(
@@ -337,6 +365,89 @@ class FlyGeometryTests(unittest.TestCase):
         self.assertTrue(any("禁止开始新的自动运动" in e for e in errors))
         self.assertTrue(any("加速度恢复失败" in e for e in errors))
 
+    def test_four_axis_mapping_combinations_use_physical_axis_for_params(self):
+        class AxisMotion:
+            def __init__(self):
+                self.v = {0: 2.5, 1: 1.0}
+                self.a = {0: 600.0, 1: 10.0}
+                self.calls = []
+            def axis_velocity(self, axis):
+                return self.v[axis]
+            def axis_accel_exact(self, axis):
+                return self.a[axis]
+            def set_axis_velocity(self, axis, value):
+                self.calls.append(("vel", axis, value))
+                self.v[axis] = value
+                return True
+            def set_axis_acceleration(self, axis, value):
+                self.calls.append(("acc", axis, value))
+                self.a[axis] = value
+                return True
+            def mark_motion_params_untrusted(self, reason):
+                pass
+
+        combinations = [(False, 0), (False, 1), (True, 0), (True, 1)]
+        seen = []
+        for is_swap, logical in combinations:
+            with self.subTest(is_swap=is_swap, logical=logical):
+                x_axis = 1 if is_swap else 0
+                y_axis = 0 if is_swap else 1
+                fast_axis = x_axis if logical == 0 else y_axis
+                slow_axis = y_axis if logical == 0 else x_axis
+                m = AxisMotion()
+                w = worker_stub(
+                    m, is_swap=is_swap, _x_axis=x_axis, _y_axis=y_axis,
+                    fly_axis=logical,
+                    _prev_velocity=m.axis_velocity(fast_axis),
+                    _prev_accel=m.axis_accel_exact(fast_axis),
+                )
+                w._apply_fly_speed()
+                self.assertIn(("vel", fast_axis, 50.0), m.calls)
+                self.assertIn(("acc", fast_axis, 450.0), m.calls)
+                self.assertEqual(m.v[fast_axis], 50.0)
+                self.assertEqual(m.a[fast_axis], 450.0)
+                m.calls.clear()
+                self.assertTrue(w._restore_fly_speed())
+                self.assertIn(("vel", fast_axis, 2.5 if fast_axis == 0 else 1.0), m.calls)
+                self.assertIn(("acc", fast_axis, 600.0 if fast_axis == 0 else 10.0), m.calls)
+                # The other physical axis must remain untouched.
+                other = slow_axis
+                self.assertEqual(m.v[other], 2.5 if other == 0 else 1.0)
+                seen.append((is_swap, logical, fast_axis))
+        self.assertEqual(seen, [(False, 0, 0), (False, 1, 1), (True, 0, 1), (True, 1, 0)])
+
+    def test_uniform_soft_limits_required_and_axis_specific(self):
+        class LimitMotion:
+            def __init__(self, limits):
+                self.limits = limits
+            def axis_limits(self, axis):
+                return self.limits[axis]
+
+        class NoLimitsMotion:
+            pass
+
+        def check(motion, fast_axis, slow_axis, origin_fast=2.0, origin_slow=2.0,
+                  half_fast=1.0, half_slow=1.0):
+            w = types.SimpleNamespace(motion=motion)
+            w._check_uniform_soft_limits = types.MethodType(
+                main.FlyScanWorker._check_uniform_soft_limits, w
+            )
+            w._check_uniform_soft_limits(
+                fast_axis, slow_axis, origin_fast, origin_slow, half_fast, half_slow
+            )
+
+        good = LimitMotion({0: (0.0, 25.0), 1: (0.0, 300.0)})
+        check(good, 0, 1)
+        check(good, 1, 0)
+        bad = LimitMotion({0: (0.0, 1.0), 1: (0.0, 300.0)})
+        with self.assertRaises(RuntimeError) as cm:
+            check(bad, 0, 1)
+        self.assertIn("物理轴 0", str(cm.exception))
+        with self.assertRaises(RuntimeError):
+            check(NoLimitsMotion(), 0, 1)
+        with self.assertRaises(RuntimeError):
+            check(LimitMotion({0: (0.0, None), 1: (0.0, 300.0)}), 0, 1)
+
     def test_nonuniform_mode_does_not_touch_acceleration(self):
         calls = []
         class FakeMotionNonUniform:
@@ -346,6 +457,7 @@ class FlyGeometryTests(unittest.TestCase):
                 calls.append(("acc", value))
         w = types.SimpleNamespace(
             motion=FakeMotionNonUniform(), fly_axis=0, speed_mm_s=2.5,
+            is_swap=False, _x_axis=0, _y_axis=1,
             uniform_mode=False, accel_mm_s2=0.0,
             _prev_velocity=1.0, _prev_accel=None,
             log_signal=types.SimpleNamespace(emit=lambda *a: None),

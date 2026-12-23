@@ -226,7 +226,7 @@ def capture_camera_only(
         except Exception:
             pass
         config = {
-            "software_version": "1.4.36",
+            "software_version": "1.4.37",
             "sync_mode": "camera_timestamp",
             "field_test_entry": "camera_only_no_xps_no_motion",
             "requested": {

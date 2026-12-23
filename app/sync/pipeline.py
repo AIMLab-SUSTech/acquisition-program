@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -69,6 +70,7 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
     prev_ticks = None
     prev_saved = None
     expected_frame_index = 0
+    prev_nonpositive_tick = False
     for pos, raw in enumerate(frames):
         rec = {k: raw.get(k) for k in (
             "frame_index", "saved_index", "filename", "camera_timestamp_ticks",
@@ -89,6 +91,11 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
         rec["camera_timestamp_frequency"] = _f(rec.get("camera_timestamp_frequency"))
         rec["host_perf_counter_ns"] = _i(rec.get("host_perf_counter_ns"))
         rec["exposure_time_actual_s"] = _f(rec.get("exposure_time_actual_s"))
+        rec["h5_row_count"] = _i(raw.get("h5_row_count"))
+        rec["h5_file_checked"] = raw.get("h5_file_checked")
+        rec["source_frame_interval_s"] = _f(raw.get("frame_interval_s"))
+        nominal_raw = raw.get("nominal_period_s", raw.get("nominal_frame_period_s", raw.get("frame_period_s")))
+        rec["nominal_period_s"] = _f(nominal_raw)
         rec["frame_time_rel_s"] = None
         rec["frame_interval_s"] = None
         valid_raw = raw.get("valid", raw.get("frame_valid", True))
@@ -105,6 +112,9 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
         except ValueError:
             rec["dropped_frame_flag"] = True
             rec["status"] = (rec["status"] + ";invalid_dropped_bool").strip(";")
+        if rec["dropped_frame_flag"]:
+            rec["frame_valid"] = False
+            rec["status"] = (rec["status"] + ";dropped_frame_flag").strip(";")
         rec["line"] = _i(rec.get("line"))
         rec["direction"] = _i(rec.get("direction"))
         rec["segment"] = rec.get("segment") or ""
@@ -135,14 +145,16 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
                     rec["frame_valid"] = False
                     rec["dropped_frame_flag"] = True
                     rec["status"] = (rec["status"] + ";non_increasing_timestamp").strip(";")
+                    prev_nonpositive_tick = True
+                elif prev_nonpositive_tick:
+                    # After a duplicate/regressed tick the next healthy tick
+                    # necessarily spans two periods; it is not a new drop.
+                    prev_nonpositive_tick = False
                 else:
-                    nominal = None
-                    if raw.get("nominal_frame_period_s") not in (None, ""):
-                        nominal = _f(raw.get("nominal_frame_period_s"))
-                    elif raw.get("frame_period_s") not in (None, ""):
-                        nominal = _f(raw.get("frame_period_s"))
+                    nominal = rec.get("nominal_period_s")
                     if nominal and dt / hz > 1.5 * float(nominal):
                         rec["dropped_frame_flag"] = True
+                        rec["frame_valid"] = False
                         rec["status"] = (rec["status"] + ";interval_gt_1.5x").strip(";")
             prev_ticks = ticks
         else:
@@ -170,6 +182,141 @@ def _first_ticks(frames: Sequence[dict], pos: int):
     return 0
 
 
+_H5_ROW_RE = re.compile(r"#row=(\d+)\s*$")
+
+
+def mark_inferred_timestamp_gaps(frames: list[dict], nominal_frame_period_s=None) -> int:
+    """Mark timestamp discontinuities even when no nominal period was recorded.
+
+    Uses explicit nominal, per-frame camera nominal, or the minimum positive
+    interval (so a single doubled interval cannot become its own reference).
+    """
+    expected = None
+    if nominal_frame_period_s is not None:
+        try:
+            v = float(nominal_frame_period_s)
+            if math.isfinite(v) and v > 0:
+                expected = v
+        except (TypeError, ValueError):
+            pass
+    if expected is None:
+        candidates = []
+        for f in frames:
+            for key in ("nominal_period_s",):
+                v = f.get(key)
+                if isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) > 0:
+                    candidates.append(float(v))
+        if not candidates:
+            for f in frames:
+                for key in ("frame_interval_s", "source_frame_interval_s"):
+                    v = f.get(key)
+                    if isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) > 0:
+                        candidates.append(float(v))
+        if candidates:
+            expected = min(candidates)
+    if expected is None or expected <= 0:
+        return 0
+    marked = 0
+    after_duplicate = False
+    for f in frames[1:]:
+        dt = f.get("frame_interval_s")
+        if isinstance(dt, (int, float)) and dt <= 0:
+            # A duplicate/regressed tick makes the following delta look large;
+            # do not mislabel the next healthy frame as a dropped interval.
+            after_duplicate = True
+            continue
+        if after_duplicate:
+            after_duplicate = False
+            continue
+        if isinstance(dt, (int, float)) and dt > 1.5 * expected:
+            if not f.get("dropped_frame_flag"):
+                marked += 1
+                f["status"] = (str(f.get("status") or "") + ";inferred_interval_gt_1.5x").strip(";")
+            f["dropped_frame_flag"] = True
+            f["frame_valid"] = False
+    return marked
+
+
+def annotate_frame_storage(frames: list[dict]) -> dict:
+    """Separate physical frame/latch pairing from reconstruction usability.
+
+    A frame can be physically paired yet not reconstructable if it was not
+    saved, its H5 row is missing/mismatched, or two frames claim the same
+    saved index / H5 target.  All raw saved_index/filename values are kept.
+    """
+    duplicate_saved = []
+    duplicate_h5 = []
+    missing_or_invalid = []
+    for f in frames:
+        filename = str(f.get("filename") or "").strip()
+        m = _H5_ROW_RE.search(filename)
+        h5_row = int(m.group(1)) if m else None
+        f["h5_row"] = h5_row
+        f["h5_target"] = filename
+        idx = f.get("saved_index")
+        reasons = []
+        if idx is None:
+            reasons.append("not_saved")
+        elif not isinstance(idx, int) or idx < 0:
+            reasons.append("invalid_saved_index")
+        if filename and h5_row is not None and idx is not None and h5_row != idx:
+            reasons.append("h5_row_index_mismatch")
+        if idx is not None and isinstance(idx, int):
+            row_count = f.get("h5_row_count")
+            if isinstance(row_count, int):
+                if row_count < 0:
+                    reasons.append("h5_validation_failed")
+                elif idx >= row_count:
+                    reasons.append("h5_row_out_of_range")
+        if idx is not None and not filename:
+            reasons.append("missing_original_filename")
+        f["storage_valid"] = not reasons
+        f["storage_reason"] = ";".join(reasons)
+        if reasons:
+            missing_or_invalid.append(f.get("frame_index"))
+
+    def mark_groups(key_fn, label, out_list):
+        groups = {}
+        for f in frames:
+            key = key_fn(f)
+            if key is None:
+                continue
+            groups.setdefault(key, []).append(f)
+        for key, group in groups.items():
+            if len(group) < 2:
+                continue
+            out_list.append(key)
+            for f in group:
+                f["storage_valid"] = False
+                f["storage_reason"] = (f["storage_reason"] + ";" + label).strip(";")
+                if f.get("frame_index") not in missing_or_invalid:
+                    missing_or_invalid.append(f.get("frame_index"))
+
+    mark_groups(
+        lambda f: f.get("saved_index") if f.get("saved_index") is not None else None,
+        "duplicate_saved_index", duplicate_saved,
+    )
+    mark_groups(
+        lambda f: f.get("h5_target") or None,
+        "duplicate_h5_row", duplicate_h5,
+    )
+    # Also catch duplicate H5 filenames that do not carry an explicit #row.
+    mark_groups(
+        lambda f: (f.get("filename") if (not f.get("h5_target") or "#row=" not in str(f.get("filename") or "")) and f.get("filename") else None),
+        "duplicate_original_filename", duplicate_h5,
+    )
+    for f in frames:
+        f["reconstruction_valid"] = bool(f.get("storage_valid"))
+        f["reconstruction_reason"] = f.get("storage_reason") or ""
+    return {
+        "duplicate_saved_indices": sorted(set(duplicate_saved)),
+        "duplicate_h5_rows": sorted(set(str(x) for x in duplicate_h5)),
+        "missing_or_invalid_saved_frames": missing_or_invalid,
+        "frames_unsaved": sum(1 for f in frames if f.get("saved_index") is None),
+        "frames_reconstructable": sum(1 for f in frames if f.get("reconstruction_valid")),
+    }
+
+
 def normalize_latches(latches: Sequence[dict]) -> list[dict]:
     out = []
     for pos, raw in enumerate(latches):
@@ -179,7 +326,20 @@ def normalize_latches(latches: Sequence[dict]) -> list[dict]:
         except ValueError:
             valid = False
             status = (str(raw.get("status") or "") + ";invalid_valid_bool").strip(";")
-        raw_edge = str(raw.get("edge_state") or raw.get("edge") or "unknown").strip().lower()
+        edge_state_raw = raw.get("edge_state")
+        edge_raw = raw.get("edge")
+        raw_edge_state_raw = raw.get("raw_edge_state")
+        explicit_edges = []
+        for v in (edge_state_raw, edge_raw, raw_edge_state_raw):
+            if v is not None and str(v).strip() != "":
+                explicit_edges.append(str(v).strip().lower())
+        edge_fields_conflict = len(set(explicit_edges)) > 1
+        canonical_raw = (
+            raw_edge_state_raw if raw_edge_state_raw is not None and str(raw_edge_state_raw).strip() != ""
+            else (edge_state_raw if edge_state_raw is not None and str(edge_state_raw).strip() != ""
+                  else (edge_raw if edge_raw is not None and str(edge_raw).strip() != "" else "unknown"))
+        )
+        raw_edge = str(canonical_raw).strip().lower()
         raw_edge_norm = raw_edge if raw_edge in {"start", "end", "unknown"} else "unknown"
         rec = {
             "latch_index": _i(raw.get("latch_index"), pos),
@@ -187,20 +347,26 @@ def normalize_latches(latches: Sequence[dict]) -> list[dict]:
             "raw_y": raw.get("raw_y"),
             "x_unit": raw.get("x_unit") or raw.get("units") or "controller_raw",
             "y_unit": raw.get("y_unit") or raw.get("units") or "controller_raw",
-            "edge_state": raw_edge,
-            "raw_edge_state": raw_edge,
+            "edge_state": raw.get("edge_state") if edge_state_raw is not None else "",
+            "raw_edge_state": raw_edge_state_raw if raw_edge_state_raw is not None and str(raw_edge_state_raw).strip() != "" else canonical_raw,
             "effective_edge": raw_edge_norm,
             "edge_source": "raw_latch",
             "edge_derivation_version": "",
             "effective_edge_reason": "",
+            "edge_fields_conflict": edge_fields_conflict,
             "valid": valid,
-            "edge": raw_edge,
+            "edge": raw.get("edge") if edge_raw is not None else "",
             "status": status,
             "source": raw.get("source") or "xps_external_latch",
             "line": _i(raw.get("line")),
             "direction": _i(raw.get("direction")),
             "segment": raw.get("segment") or "",
         }
+        if edge_fields_conflict:
+            rec["valid"] = False
+            rec["effective_edge"] = "unknown"
+            rec["effective_edge_reason"] = "edge_fields_conflict"
+            rec["status"] = (rec["status"] + ";edge_fields_conflict").strip(";")
         if raw_edge not in {"start", "end", "unknown"}:
             rec["valid"] = False
             rec["effective_edge"] = "unknown"
@@ -225,7 +391,8 @@ def _validate_edge_derivation(derivation, cal_edge, cal_version):
     if derived not in {"start", "end"}:
         errors.append("edge_derivation_derived_edge_invalid")
     for key in ("version", "calibration_version", "evidence", "device_id",
-                "fireall_polarity", "wiring"):
+                "camera_serial", "controller_id", "input_channel",
+                "applicable_scope", "fireall_polarity", "wiring_version", "wiring"):
         val = derivation.get(key)
         if not isinstance(val, str) or not val.strip():
             errors.append(f"edge_derivation_missing_{key}")
@@ -242,7 +409,110 @@ def _validate_edge_derivation(derivation, cal_edge, cal_version):
     return errors
 
 
-def apply_calibration_edges(latches: list[dict], calibration: dict | None):
+def _binding_pick(*values):
+    for v in values:
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return str(v)
+    return ""
+
+
+def _raw_binding_fields(acq):
+    acq = acq if isinstance(acq, dict) else {}
+    ident = acq.get("acquisition_identity") if isinstance(acq.get("acquisition_identity"), dict) else {}
+    cam = acq.get("camera_config") if isinstance(acq.get("camera_config"), dict) else {}
+    ctrl = acq.get("controller") if isinstance(acq.get("controller"), dict) else {}
+    latch = acq.get("latch") if isinstance(acq.get("latch"), dict) else {}
+    return {
+        "camera_serial": _binding_pick(
+            ident.get("camera_serial"), acq.get("camera_serial"), acq.get("camera_serial_number"),
+            cam.get("serial"), cam.get("serial_number"), cam.get("camera_serial"),
+        ),
+        "device_id": _binding_pick(
+            ident.get("device_id"), acq.get("device_id"), acq.get("device_identity"),
+        ),
+        "controller_id": _binding_pick(
+            ident.get("controller_id"), acq.get("controller_id"), acq.get("controller_identifier"),
+            acq.get("controller_device_id"), ctrl.get("device_id"), ctrl.get("identifier"),
+        ),
+        "input_channel": _binding_pick(
+            ident.get("input_channel"), acq.get("input_channel"), acq.get("sync_input_channel"),
+            acq.get("channel"), latch.get("input_channel"),
+        ),
+        "fireall_polarity": _binding_pick(
+            ident.get("fireall_polarity"), acq.get("fireall_polarity"),
+            acq.get("fire_all_polarity"), latch.get("fireall_polarity"),
+        ),
+        "wiring_version": _binding_pick(
+            ident.get("wiring_version"), acq.get("wiring_version"), latch.get("wiring_version"),
+        ),
+        "wiring": _binding_pick(
+            ident.get("wiring"), acq.get("wiring"), latch.get("wiring"),
+        ),
+        "applicable_scope": _binding_pick(
+            ident.get("applicable_scope"), acq.get("applicable_scope"), acq.get("scope"),
+        ),
+    }
+
+
+def _derivation_binding_fields(derivation):
+    derivation = derivation if isinstance(derivation, dict) else {}
+    return {
+        "camera_serial": _binding_pick(
+            derivation.get("camera_serial"), derivation.get("camera_serial_number"),
+        ),
+        "device_id": _binding_pick(derivation.get("device_id")),
+        "controller_id": _binding_pick(derivation.get("controller_id")),
+        "input_channel": _binding_pick(
+            derivation.get("input_channel"), derivation.get("sync_input_channel"),
+        ),
+        "fireall_polarity": _binding_pick(derivation.get("fireall_polarity")),
+        "wiring_version": _binding_pick(derivation.get("wiring_version")),
+        "wiring": _binding_pick(derivation.get("wiring")),
+        "applicable_scope": _binding_pick(derivation.get("applicable_scope")),
+    }
+
+
+def _validate_calibration_binding(acquisition_config, derivation):
+    """Compare captured acquisition identity with derivation evidence."""
+    raw_fields = _raw_binding_fields(acquisition_config)
+    deriv_fields = _derivation_binding_fields(derivation)
+    errors = []
+    # Explicit aliases that disagree within the same record are contradictions,
+    # not something to resolve by picking the first non-empty field.
+    acq = acquisition_config if isinstance(acquisition_config, dict) else {}
+    cam = acq.get("camera_config") if isinstance(acq.get("camera_config"), dict) else {}
+    raw_serial_alias = _binding_pick(acq.get("camera_serial"), acq.get("camera_serial_number"))
+    ident = acq.get("acquisition_identity") if isinstance(acq.get("acquisition_identity"), dict) else {}
+    ident_serial = _binding_pick(ident.get("camera_serial"))
+    cam_serial = _binding_pick(cam.get("serial"), cam.get("serial_number"), cam.get("camera_serial"))
+    if raw_serial_alias and cam_serial and raw_serial_alias != cam_serial:
+        errors.append("calibration_binding_raw_camera_serial_fields_conflict")
+    if ident_serial and cam_serial and ident_serial != cam_serial:
+        errors.append("calibration_binding_raw_identity_camera_serial_conflict")
+    if ident_serial and raw_serial_alias and ident_serial != raw_serial_alias:
+        errors.append("calibration_binding_raw_identity_camera_serial_conflict")
+    if isinstance(cam.get("device_id"), str) and acq.get("device_id") and \
+            str(cam.get("device_id")).strip() != str(acq.get("device_id")).strip():
+        errors.append("calibration_binding_raw_device_id_fields_conflict")
+    for key in (
+        "camera_serial", "device_id", "controller_id", "input_channel",
+        "fireall_polarity", "wiring_version", "wiring", "applicable_scope",
+    ):
+        raw_v = raw_fields.get(key, "")
+        der_v = deriv_fields.get(key, "")
+        if not raw_v:
+            errors.append(f"calibration_binding_manual_review_missing_raw_{key}")
+        if not der_v:
+            errors.append(f"calibration_binding_manual_review_missing_derivation_{key}")
+        if raw_v and der_v and raw_v != der_v:
+            errors.append(f"calibration_binding_mismatch_{key}:raw={raw_v},derivation={der_v}")
+    return errors
+
+
+def apply_calibration_edges(latches: list[dict], calibration: dict | None,
+                            acquisition_config: dict | None = None):
     """Resolve effective latch edge with strict raw/independent-calibration checks.
 
     * Raw start/end is authoritative only if independent calibration does not
@@ -270,13 +540,20 @@ def apply_calibration_edges(latches: list[dict], calibration: dict | None):
         if _strict_bool(cal.get("edge_known")) is not True:
             errors.append("edge_derivation_requires_edge_known_true")
     derivation_derived = "unknown"
+    config_errors = list(cal.get("_config_errors") or [])
+    if config_errors:
+        errors.extend(config_errors)
+    binding_errors = []
     if derivation is not None:
         derivation_errors = _validate_edge_derivation(derivation, cal_edge, cal_version)
         if isinstance(derivation, dict):
             derivation_derived = str(derivation.get("derived_edge") or "").strip().lower()
+        binding_errors = _validate_calibration_binding(acquisition_config, derivation)
+        errors.extend(binding_errors)
     error_set = set(errors)
     error_set.update(derivation_errors)
     counts = {}
+    force_reject = bool(config_errors or binding_errors or (derivation is not None and derivation_errors))
     for l in latches:
         raw = str(l.get("raw_edge_state") or "unknown").strip().lower()
         l["raw_edge_state"] = raw
@@ -284,7 +561,12 @@ def apply_calibration_edges(latches: list[dict], calibration: dict | None):
         l["edge_derivation_version"] = ""
         l["effective_edge"] = "unknown"
         reason = ""
-        if raw not in {"start", "end", "unknown"}:
+        if l.get("edge_fields_conflict"):
+            reason = "edge_fields_conflict"
+            error_set.add(f"edge_fields_conflict:{l.get('latch_index')}")
+        elif force_reject:
+            reason = "calibration_binding_unverified"
+        elif raw not in {"start", "end", "unknown"}:
             reason = "invalid_edge_enum"
             error_set.add(f"invalid_raw_edge_enum:{raw}")
         elif cal_edge_invalid:
@@ -560,6 +842,14 @@ def build_frame_latch_map(
     rows = []
     trusted = False
     prev_frame_index = None
+    prev_l_idx = None
+    prev_line = None
+    prev_segment = ""
+    has_prev_scope = False
+    pending_line_change = False
+    pending_segment_change = False
+    segment_unverified_rows = 0
+    segment_changes = 0
     extra_latch_indices = set()
     if delta is not None and scope is not None:
         expected_l = {
@@ -604,9 +894,22 @@ def build_frame_latch_map(
             row["effective_edge"] = l.get("effective_edge") or ""
             row["edge_source"] = l.get("edge_source") or ""
         anchor = anchor_by_f.get(fi)
-        # A gap in frame numbering or an extra/unmatched latch breaks trust
-        # until the next explicit anchor.
+        cur_line = f.get("line")
+        cur_segment = str(f.get("segment") or "")
+        if has_prev_scope:
+            if (cur_line is not None and prev_line is not None and cur_line != prev_line):
+                trusted = False
+                pending_line_change = True
+                segment_changes += 1
+            if cur_segment and prev_segment and cur_segment != prev_segment:
+                trusted = False
+                pending_segment_change = True
+                segment_changes += 1
+        # A gap in frame numbering, an extra latch, or an extra/unmatched
+        # latch breaks trust until the next explicit anchor.
         if prev_frame_index is not None and fi != prev_frame_index + 1:
+            trusted = False
+        if prev_l_idx is not None and l_idx > prev_l_idx + 1:
             trusted = False
         if any(l_idx - 1 < e < l_idx for e in extra_latch_indices) or (l is None and fi in anchor_by_f):
             if fi not in anchor_by_f:
@@ -617,8 +920,22 @@ def build_frame_latch_map(
             trusted = False
             rows.append(row)
             prev_frame_index = fi
+            prev_l_idx = l_idx
+            prev_line = cur_line
+            prev_segment = cur_segment
+            has_prev_scope = True
             continue
         is_anchor = anchor is not None
+        segment_evidence_ok = True
+        if is_anchor and (pending_line_change or pending_segment_change):
+            if pending_line_change:
+                a_line = anchor.get("line")
+                if a_line is None or cur_line is None or str(a_line) != str(cur_line):
+                    segment_evidence_ok = False
+            if pending_segment_change:
+                a_seg = anchor.get("segment")
+                if a_seg is None or not cur_segment or str(a_seg) != cur_segment:
+                    segment_evidence_ok = False
         row_ok = True
         reason = ""
         if l is None:
@@ -638,19 +955,39 @@ def build_frame_latch_map(
             reason = l.get("effective_edge_reason") or "edge_unknown"
         elif not trusted and not is_anchor:
             row_ok = False
-            reason = "untrusted_after_previous_anomaly"
-        if is_anchor:
-            # Anchor already passed existence/validity/evidence checks.
-            if not row_ok and reason in {"untrusted_after_previous_anomaly"}:
-                row_ok = True
-                reason = ""
-            if row_ok:
-                trusted = True
-                row["pairing_basis"] = "anchor_evidence"
+            if pending_line_change or pending_segment_change:
+                row["reason"] = "untrusted_after_segment_change"
+                segment_unverified_rows += 1
             else:
-                # An explicitly anchored row may be identity-known but cannot
-                # be valid if edge/position conditions above failed.
-                trusted = True if reason == "edge_unknown" else False
+                row["reason"] = "untrusted_after_previous_anomaly"
+            reason = row["reason"]
+        if is_anchor:
+            # An anchor after a line/segment change must carry the matching
+            # segment evidence; a generic start/end label cannot restore a
+            # fresh segment's offset.
+            if not segment_evidence_ok:
+                row_ok = False
+                reason = "anchor_missing_segment_evidence"
+                trusted = False
+                row["reason"] = reason
+                segment_unverified_rows += 1
+            else:
+                # Anchor already passed existence/validity/evidence checks.
+                if not row_ok and reason == "untrusted_after_previous_anomaly":
+                    row_ok = True
+                    reason = ""
+                if row_ok:
+                    trusted = True
+                    pending_line_change = False
+                    pending_segment_change = False
+                    row["pairing_basis"] = "anchor_evidence"
+                else:
+                    # An explicitly anchored row may be identity-known but cannot
+                    # be valid if edge/position conditions above failed.
+                    trusted = True if reason == "edge_unknown" else False
+        if is_anchor and not segment_evidence_ok:
+            row_ok = False
+            row["reason"] = "anchor_missing_segment_evidence"
         if row_ok:
             row["latch_index"] = l_idx
             row["match_valid"] = True
@@ -669,6 +1006,10 @@ def build_frame_latch_map(
             row["pairing_basis"] = "anchored_offset" if l is not None else "none"
         rows.append(row)
         prev_frame_index = fi
+        prev_l_idx = l_idx
+        prev_line = cur_line
+        prev_segment = cur_segment
+        has_prev_scope = True
     return rows, {
         "delta": delta,
         "errors": errors,
@@ -677,6 +1018,8 @@ def build_frame_latch_map(
         "extra_latch_indices": sorted(extra_latch_indices),
         "duplicate_frame_indices": sorted(dup_f),
         "duplicate_latch_indices": sorted(dup_l),
+        "segment_changes": segment_changes,
+        "segment_unverified_rows": segment_unverified_rows,
     }
 
 
@@ -910,10 +1253,12 @@ def write_sync_outputs(
             r["nominal_frame_period_s"] = nominal_frame_period_s
         frames_in.append(r)
     fr = normalize_frames(frames_in)
+    mark_inferred_timestamp_gaps(fr, nominal_frame_period_s)
+    storage_info = annotate_frame_storage(fr)
     la = normalize_latches(latches or []) if mode == "camera_timestamp_xps_latch" else []
     edge_errors = []
     if la:
-        edge_errors = apply_calibration_edges(la, calibration)
+        edge_errors = apply_calibration_edges(la, calibration, config)
     if mode == "camera_timestamp":
         mapping = [{
             "frame_index": f["frame_index"], "saved_index": f.get("saved_index"),
@@ -933,19 +1278,68 @@ def write_sync_outputs(
         velocity_by_frame=velocity_by_frame,
     ) if mode == "camera_timestamp_xps_latch" else []
 
-    tick_valid = [f for f in fr if f.get("frame_valid") and f.get("camera_timestamp_ticks") is not None]
+    f_by_frame = {f["frame_index"]: f for f in fr}
+    for m in mapping:
+        f = f_by_frame.get(m["frame_index"])
+        storage_ok = bool(f and f.get("reconstruction_valid"))
+        m["reconstruction_valid"] = bool(storage_ok and m.get("match_valid"))
+        if m["reconstruction_valid"]:
+            m["reconstruction_reason"] = ""
+        elif f and f.get("reconstruction_reason"):
+            m["reconstruction_reason"] = f["reconstruction_reason"]
+        elif not m.get("match_valid"):
+            m["reconstruction_reason"] = "not_paired"
+        else:
+            m["reconstruction_reason"] = "camera_frame_invalid"
+    m_by_frame = {m["frame_index"]: m for m in mapping}
+    for e in estimates:
+        m = m_by_frame.get(e.get("frame_index"))
+        e["reconstruction_valid"] = bool(m and m.get("reconstruction_valid"))
+        e["reconstruction_reason"] = m.get("reconstruction_reason", "") if m else ""
+
+    tick_all = [f for f in fr if f.get("camera_timestamp_ticks") is not None]
     gap_count = sum(1 for f in fr if f.get("dropped_frame_flag"))
     dup_count = 0
+    noninc_count = 0
     prev = None
-    for f in tick_valid:
+    for f in tick_all:
         t = f["camera_timestamp_ticks"]
-        if prev is not None and t == prev:
-            dup_count += 1
+        if prev is not None:
+            if t == prev:
+                dup_count += 1
+            if t <= prev:
+                noninc_count += 1
         prev = t
+    tick_valid = [f for f in fr if f.get("frame_valid") and f.get("camera_timestamp_ticks") is not None]
     latch_valid = [l for l in la if l.get("valid")]
     paired = [m for m in mapping if m.get("match_valid")]
     motion_valid = [m for m in estimates if m.get("motion_valid")]
     errs = list(errors or []) + list(anchor_info.get("errors") or []) + list(edge_errors)
+    if gap_count:
+        errs.append(f"camera_gap_flags:{gap_count}")
+    if dup_count:
+        errs.append(f"camera_duplicate_ticks:{dup_count}")
+    if noninc_count:
+        errs.append(f"camera_timestamp_non_increasing:{noninc_count}")
+    if storage_info.get("duplicate_saved_indices"):
+        errs.append("camera_duplicate_saved_indices:" + ",".join(
+            str(x) for x in storage_info["duplicate_saved_indices"]
+        ))
+    if storage_info.get("duplicate_h5_rows"):
+        errs.append("camera_duplicate_h5_rows:" + ",".join(
+            str(x) for x in storage_info["duplicate_h5_rows"]
+        ))
+    for f in fr:
+        if f.get("saved_index") is not None and not f.get("storage_valid"):
+            errs.append(f"camera_saved_target_invalid:{f['frame_index']}:{f.get('storage_reason', '')}")
+    if anchor_info.get("segment_changes") and anchor_info.get("segment_unverified_rows"):
+        errs.append(
+            f"segment_change_unverified:{anchor_info['segment_unverified_rows']}"
+        )
+    segment_fields = {
+        "segment_changes": anchor_info.get("segment_changes", 0),
+        "segment_unverified_rows": anchor_info.get("segment_unverified_rows", 0),
+    }
     if mode == "camera_timestamp_xps_latch":
         if len(fr) != len(la):
             errs.append("frame_latch_count_mismatch")
@@ -979,8 +1373,16 @@ def write_sync_outputs(
         "camera_frames_valid": len(tick_valid),
         "camera_frames_saved": sum(1 for f in fr if f.get("saved_index") is not None),
         "camera_frames_unsaved": sum(1 for f in fr if f.get("saved_index") is None),
+        "camera_frames_reconstructable": storage_info.get("frames_reconstructable", 0),
+        "camera_frames_storage_invalid": sum(
+            1 for f in fr if f.get("saved_index") is not None and not f.get("storage_valid")
+        ),
         "camera_gap_flags": gap_count,
         "camera_duplicate_ticks": dup_count,
+        "camera_duplicate_saved_indices": storage_info.get("duplicate_saved_indices", []),
+        "camera_duplicate_h5_rows": storage_info.get("duplicate_h5_rows", []),
+        "segment_changes": segment_fields["segment_changes"],
+        "segment_unverified_rows": segment_fields["segment_unverified_rows"],
         "latch_records": len(la),
         "latch_valid": len(latch_valid),
         "paired_frames": len(paired),
@@ -1016,6 +1418,9 @@ def write_sync_outputs(
         "camera_timestamp_frequency", "frame_time_rel_s", "frame_interval_s",
         "host_perf_counter_ns", "exposure_time_actual_s", "frame_valid",
         "dropped_frame_flag", "status", "segment", "line", "direction",
+        "nominal_period_s", "source_frame_interval_s", "h5_row",
+        "storage_valid", "storage_reason", "reconstruction_valid",
+        "reconstruction_reason",
     ]
     _write_csv(out / "camera_frames.csv", fr, frame_fields)
     latch_fields = [
@@ -1029,6 +1434,7 @@ def write_sync_outputs(
         "frame_index", "saved_index", "filename", "latch_index",
         "pairing_basis", "match_valid", "raw_edge_state", "effective_edge",
         "edge_source", "line", "direction", "segment",
+        "reconstruction_valid", "reconstruction_reason",
         "validity", "reason",
     ]
     _write_csv(out / "frame_position_map.csv", mapping, map_fields)
@@ -1037,7 +1443,8 @@ def write_sync_outputs(
         "start_x_mm", "start_y_mm", "center_x_mm", "center_y_mm",
         "end_x_mm", "end_y_mm", "vx_mm_s", "vy_mm_s", "ax_mm_s2", "ay_mm_s2",
         "displacement_x_mm", "displacement_y_mm", "calibration_latency_s",
-        "edge", "method", "motion_valid", "reason",
+        "edge", "method", "motion_valid",
+        "reconstruction_valid", "reconstruction_reason", "reason",
     ]
     _write_csv(out / "motion_estimate.csv", estimates, est_fields)
     (out / "sync_quality_report.json").write_text(

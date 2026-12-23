@@ -825,6 +825,15 @@ class FlyScanWorker(QThread):
     def _y_axis(self):
         return 0 if self.is_swap else 1
 
+    @property
+    def _fly_phys_axis(self):
+        """Logical fly axis (X=0/Y=1) -> physical controller axis."""
+        return self._x_axis if self.fly_axis == 0 else self._y_axis
+
+    @property
+    def _slow_phys_axis(self):
+        return self._y_axis if self.fly_axis == 0 else self._x_axis
+
     def _move_logical(self, x, y):
         """逻辑坐标（以扫描起点为 0）转成位移台绝对坐标后移动。"""
         if x is not None:
@@ -954,8 +963,9 @@ class FlyScanWorker(QThread):
         getter = getattr(self.motion, "axis_velocity", None)
         if not callable(getter):
             raise RuntimeError("位移台缺少 axis_velocity 读取接口")
+        axis = (self._x_axis if self.fly_axis == 0 else self._y_axis)
         try:
-            value = getter(self.fly_axis)
+            value = getter(axis)
         except Exception as exc:
             raise RuntimeError(f"读取当前飞扫速度失败: {exc}") from exc
         if value is None:
@@ -969,8 +979,9 @@ class FlyScanWorker(QThread):
         getter = getattr(self.motion, "axis_accel_exact", None)
         if not callable(getter):
             raise RuntimeError("位移台缺少 axis_accel_exact 严格回读接口")
+        axis = (self._x_axis if self.fly_axis == 0 else self._y_axis)
         try:
-            value = getter(self.fly_axis)
+            value = getter(axis)
         except Exception as exc:
             raise RuntimeError(f"读取当前飞扫加速度失败: {exc}") from exc
         if value is None:
@@ -994,8 +1005,9 @@ class FlyScanWorker(QThread):
         if self.speed_mm_s <= 0 or self.accel_mm_s2 <= 0:
             raise RuntimeError("飞扫速度/加速度必须 > 0")
         self._uniform_params_touched = True
+        phys_axis = (self._x_axis if self.fly_axis == 0 else self._y_axis)
         try:
-            ret = set_v(self.fly_axis, self.speed_mm_s)
+            ret = set_v(phys_axis, self.speed_mm_s)
             if ret is False:
                 raise RuntimeError("设置速度返回 False")
             actual_v = self._read_exact_velocity()
@@ -1003,7 +1015,7 @@ class FlyScanWorker(QThread):
                 raise RuntimeError(
                     f"速度回读不一致: 目标 {self.speed_mm_s:g}, 实际 {actual_v:g}"
                 )
-            ret = set_a(self.fly_axis, self.accel_mm_s2)
+            ret = set_a(phys_axis, self.accel_mm_s2)
             if ret is False:
                 raise RuntimeError("设置加速度返回 False")
             actual_a = self._read_exact_accel()
@@ -1042,7 +1054,7 @@ class FlyScanWorker(QThread):
                 errors.append(f"{label}写入接口缺失")
                 continue
             try:
-                ret = setter(self.fly_axis, float(target))
+                ret = setter((self._x_axis if self.fly_axis == 0 else self._y_axis), float(target))
                 if ret is False:
                     raise RuntimeError("返回 False")
                 actual = reader()
@@ -1054,12 +1066,55 @@ class FlyScanWorker(QThread):
                 errors.append(f"{label}: {exc}")
         return errors
 
+    def _check_uniform_soft_limits(self, fast_axis, slow_axis, origin_fast, origin_slow,
+                                   half_fast, half_slow):
+        limits_getter = getattr(self.motion, "axis_limits", None)
+        if not callable(limits_getter):
+            raise RuntimeError(
+                "匀速保护模式无法读取快/慢轴软限位；已禁止自动运动，"
+                "请核对控制器轴映射和限位配置"
+            )
+        for ax_i, ctr, half_span, label in (
+            (fast_axis, origin_fast, half_fast, "快轴"),
+            (slow_axis, origin_slow, half_slow, "慢轴"),
+        ):
+            try:
+                lo, hi = limits_getter(ax_i)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"匀速保护模式读取{label}软限位失败（物理轴 {ax_i}）: {exc}；"
+                    "已禁止自动运动"
+                ) from exc
+            if lo is None or hi is None:
+                raise RuntimeError(
+                    f"匀速保护模式{label}软限位不完整（物理轴 {ax_i}: "
+                    f"{lo}..{hi}）；已禁止自动运动"
+                )
+            try:
+                lo_f, hi_f = float(lo), float(hi)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(
+                    f"匀速保护模式{label}软限位不是数值（物理轴 {ax_i}: "
+                    f"{lo}..{hi}）；已禁止自动运动"
+                ) from exc
+            if not (math.isfinite(lo_f) and math.isfinite(hi_f)):
+                raise RuntimeError(
+                    f"匀速保护模式{label}软限位非有限值（物理轴 {ax_i}）；"
+                    "已禁止自动运动"
+                )
+            ok_limit, limit_msg = check_axis_travel(ctr, half_span, lo_f, hi_f)
+            if not ok_limit:
+                raise RuntimeError(
+                    f"{label}行程越界：当前 {ctr:.4f} ± {half_span:.4f} mm，"
+                    f"物理轴 {ax_i} 软限位 {lo_f:.4f}..{hi_f:.4f} mm；{limit_msg}"
+                )
+
     def _apply_fly_speed(self):
         if self.uniform_mode:
             return self._apply_uniform_motion_params()
         if hasattr(self.motion, "set_axis_velocity"):
             try:
-                self.motion.set_axis_velocity(self.fly_axis, self.speed_mm_s)
+                self.motion.set_axis_velocity((self._x_axis if self.fly_axis == 0 else self._y_axis), self.speed_mm_s)
             except Exception as e:
                 self.log_signal.emit(f"设置飞扫速度失败: {e}", "warning")
 
@@ -1089,14 +1144,14 @@ class FlyScanWorker(QThread):
             return True
         if self._prev_velocity is not None and hasattr(self.motion, "set_axis_velocity"):
             try:
-                self.motion.set_axis_velocity(self.fly_axis, self._prev_velocity)
+                self.motion.set_axis_velocity((self._x_axis if self.fly_axis == 0 else self._y_axis), self._prev_velocity)
             except Exception as exc:
                 self.log_signal.emit(f"恢复飞扫速度失败: {exc}", "warning")
         if self._prev_accel is not None:
             setter = getattr(self.motion, "set_axis_acceleration", None)
             if callable(setter):
                 try:
-                    setter(self.fly_axis, self._prev_accel)
+                    setter((self._x_axis if self.fly_axis == 0 else self._y_axis), self._prev_accel)
                 except Exception as exc:
                     self.log_signal.emit(f"恢复飞扫加速度失败: {exc}", "warning")
         return True
@@ -1104,7 +1159,7 @@ class FlyScanWorker(QThread):
     def _abort_fly_axis(self):
         if hasattr(self.motion, "abort_axis"):
             try:
-                self.motion.abort_axis(self.fly_axis)
+                self.motion.abort_axis((self._x_axis if self.fly_axis == 0 else self._y_axis))
             except Exception:
                 pass
 
@@ -1114,7 +1169,7 @@ class FlyScanWorker(QThread):
 
         def _run():
             try:
-                rc = self.motion.move_axis_async(self.fly_axis, target)
+                rc = self.motion.move_axis_async((self._x_axis if self.fly_axis == 0 else self._y_axis), target)
                 if rc != 0:
                     self._mover_error = f"XPS 移动错误码 {rc}"
             except Exception as exc:
@@ -1152,7 +1207,7 @@ class FlyScanWorker(QThread):
                 getter = getattr(self.motion, "axis_velocity", None)
                 if getter is not None:
                     try:
-                        self._prev_velocity = getter(self.fly_axis)
+                        self._prev_velocity = getter((self._x_axis if self.fly_axis == 0 else self._y_axis))
                     except Exception:
                         self._prev_velocity = None
             axis_name = "X" if self.fly_axis == 0 else "Y"
@@ -1220,27 +1275,16 @@ class FlyScanWorker(QThread):
             idx = 0
 
             # 新匀速模式：先按软限位校验快轴（含加速/保护段）与慢轴行程。
+            # 软限位接口缺失或任一端未知时禁止自动运动，不能跳过预检。
             if self.uniform_mode:
-                limits_getter = getattr(self.motion, "axis_limits", None)
-                if limits_getter is not None:
-                    fast_axis = self.fly_axis
-                    slow_axis = 1 - fast_axis
-                    origin_fast = float(self.motion.get_position(fast_axis))
-                    origin_slow = float(self.motion.get_position(slow_axis))
-                    half = line_length / 2.0
-                    half_cross = cross_length / 2.0
-                    for ax_i, ctr, half_span, label in (
-                        (fast_axis, origin_fast, half, "快轴"),
-                        (slow_axis, origin_slow, half_cross, "慢轴"),
-                    ):
-                        lo, hi = limits_getter(ax_i)
-                        if lo is not None and hi is not None:
-                            ok_limit, limit_msg = check_axis_travel(ctr, half_span, float(lo), float(hi))
-                            if not ok_limit:
-                                raise RuntimeError(
-                                    f"{label}行程越界：当前 {ctr:.4f} ± {half_span:.4f} mm，"
-                                    f"软限位 {float(lo):.4f}..{float(hi):.4f} mm；{limit_msg}"
-                                )
+                fast_axis = (self._x_axis if self.fly_axis == 0 else self._y_axis)
+                slow_axis = (self._y_axis if self.fly_axis == 0 else self._x_axis)
+                origin_fast = float(self.motion.get_position(fast_axis))
+                origin_slow = float(self.motion.get_position(slow_axis))
+                self._check_uniform_soft_limits(
+                    fast_axis, slow_axis, origin_fast, origin_slow,
+                    line_length / 2.0, cross_length / 2.0,
+                )
 
             # 被动记录：与扫描时序无关的高频位置轨迹（失败不影响扫描）
             # 位置轨迹时长估算：加速度取该轴真实值（Group6 为 450 mm/s²，
@@ -1250,7 +1294,7 @@ class FlyScanWorker(QThread):
             if accel_getter is not None:
                 try:
                     if not self.uniform_mode:
-                        accel = float(accel_getter(self.fly_axis) or accel)
+                        accel = float(accel_getter((self._x_axis if self.fly_axis == 0 else self._y_axis)) or accel)
                 except Exception:
                     pass
             expected_s = max(
@@ -1586,6 +1630,11 @@ class PVTFlyScanWorker(FlyScanWorker):
         origin = None
         prev_cmd_timeout = None
         try:
+            if getattr(self, "is_swap", False):
+                raise RuntimeError(
+                    "PVT/R2 轨迹按物理 X/Y 固定轴上传；当前启用了 XY 轴交换组合，"
+                    "不支持自动 PVT/R2 运动（尚未启动运动）。请取消轴交换或换用非 PVT 模式"
+                )
             motion = self.motion
             if not hasattr(motion, "_multi_group_axes") or "GroupTraj" not in motion._multi_group_axes:
                 raise RuntimeError("XPS 未配置 GroupTraj（MultipleAxes）")
@@ -3458,6 +3507,16 @@ class LogicWindow(ModernUI):
         """用户手动选择过飞扫轴后，不再被默认选择逻辑覆盖。"""
         self._fly_axis_user_set = True
 
+    def _physical_axis_for_logical(self, logical_axis):
+        """GUI 逻辑 X/Y 轴 -> 当前交换设置下的物理控制器轴。"""
+        try:
+            is_swap = bool(self.stage_widget.check_swap.isChecked())
+        except Exception:
+            is_swap = False
+        if logical_axis == 0:
+            return 1 if is_swap else 0
+        return 0 if is_swap else 1
+
     def _apply_default_fly_axis(self):
         """按行程余量自动选择飞扫轴，余量大的轴更适合承载连续匀速运动。
 
@@ -3467,8 +3526,9 @@ class LogicWindow(ModernUI):
             return
         margins = {}
         for axis, name in ((0, "X"), (1, "Y")):
+            physical_axis = self._physical_axis_for_logical(axis)
             try:
-                margins[axis] = self.motion.axis_margin(axis)
+                margins[axis] = self.motion.axis_margin(physical_axis)
             except Exception:
                 margins[axis] = None
         if margins.get(0) is None or margins.get(1) is None:
@@ -5235,7 +5295,8 @@ class LogicWindow(ModernUI):
                 except Exception:
                     pass
         if self.motion is not None and hasattr(self.motion, "axis_accel"):
-            axis = 0 if self.combo_fly_axis.currentText().startswith("X") else 1
+            logical_axis = 0 if self.combo_fly_axis.currentText().startswith("X") else 1
+            axis = self._physical_axis_for_logical(logical_axis)
             try:
                 accel = self.motion.axis_accel(axis)
             except Exception:
@@ -6668,7 +6729,8 @@ class LogicWindow(ModernUI):
         """按当前飞扫轴的硬件最大速度更新速度上限。"""
         if self.motion is None or not hasattr(self.motion, "axis_max_velocity"):
             return
-        axis = 0 if self.combo_fly_axis.currentText().startswith("X") else 1
+        logical_axis = 0 if self.combo_fly_axis.currentText().startswith("X") else 1
+        axis = self._physical_axis_for_logical(logical_axis)
         try:
             vmax = self.motion.axis_max_velocity(axis)
         except Exception:
@@ -6975,6 +7037,20 @@ class LogicWindow(ModernUI):
             "planned_frames": state.get("planned_frames"),
             "camera_config": state.get("camera_info"),
             "camera_config_after": camera_config_after,
+            "acquisition_identity": {
+                # Unified fields checked against edge calibration evidence.
+                # Polarity/wiring/channel are field-wiring facts and must be
+                # entered only from an approved calibration record; leaving
+                # them null forces manual review rather than automatic pass.
+                "camera_serial": getattr(cam, "serial_number", None),
+                "camera_model": getattr(cam, "model_label", None),
+                "controller_id": getattr(getattr(self, "motion", None), "controller_id", None),
+                "input_channel": None,
+                "fireall_polarity": None,
+                "wiring_version": None,
+                "wiring": None,
+                "applicable_scope": None,
+            },
             "latch": {
                 "nb_points": state.get("latch_nb_points"),
                 "event_id": state.get("latch_event_id"),

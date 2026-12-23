@@ -54,6 +54,38 @@ def _csv_rows(path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+def _annotate_h5_row_validation(raw: Path, raw_acq: dict, cfg: dict, frames: list[dict]) -> dict:
+    """Optional actual-H5 row validation when the source H5 is available."""
+    candidates = []
+    for val in (cfg.get("h5_path"), raw_acq.get("h5_path"), raw_acq.get("h5_file")):
+        if isinstance(val, str) and val.strip():
+            p = Path(val)
+            if not p.is_absolute():
+                p = raw / p
+            candidates.append(p)
+    candidates.extend([raw / "scandata.h5", raw.parent / "scandata.h5"])
+    h5_path = next((p for p in candidates if p.is_file()), None)
+    info = {"checked": False, "h5_path": str(h5_path) if h5_path else None, "error": None}
+    if h5_path is None:
+        return info
+    try:
+        import h5py
+        with h5py.File(h5_path, "r") as f:
+            if "data" not in f:
+                raise ValueError("H5 dataset 'data' not found")
+            row_count = int(f["data"].shape[0])
+        info.update({"checked": True, "row_count": row_count})
+        for frame in frames:
+            frame["h5_row_count"] = row_count
+            frame["h5_file_checked"] = str(h5_path)
+    except Exception as exc:
+        info["error"] = str(exc)
+        for frame in frames:
+            frame["h5_row_count"] = -1
+            frame["h5_file_checked"] = str(h5_path)
+    return info
+
+
 def _load_velocity(source: dict | None, config_dir: Path) -> tuple[dict, dict]:
     """Load velocity provider.  Returns (by_frame, metadata)."""
     if not source:
@@ -138,6 +170,22 @@ def _load_processing_config(config_path: Path) -> tuple[dict, dict]:
     pairing_scope = _resolve_ref(cfg, "pairing_scope", cdir, None)
     if calibration is None:
         calibration = {}
+    config_errors = []
+    top_version = cfg.get("calibration_version")
+    inner_version = (
+        calibration.get("version") or calibration.get("calibration_version")
+        if isinstance(calibration, dict) else None
+    )
+    if top_version not in (None, "") and inner_version not in (None, ""):
+        if str(top_version).strip() != str(inner_version).strip():
+            config_errors.append(
+                f"calibration_version_mismatch:top={top_version},inner={inner_version}"
+            )
+    elif top_version not in (None, "") and inner_version in (None, ""):
+        config_errors.append("calibration_version_inner_missing")
+    if config_errors and isinstance(calibration, dict):
+        calibration = dict(calibration)
+        calibration["_config_errors"] = list(config_errors)
     if anchors is not None and not isinstance(anchors, list):
         raise ValueError("anchors must be a list")
     if pairing_scope is not None and not isinstance(pairing_scope, dict):
@@ -153,6 +201,9 @@ def _load_processing_config(config_path: Path) -> tuple[dict, dict]:
         "pairing_scope": pairing_scope,
         "calibration": calibration,
         "raw_anchor_count": len(anchors or []),
+        "config_errors": list(config_errors),
+        "calibration_version_top": top_version,
+        "calibration_version_inner": inner_version,
     }
     return cfg, {
         "calibration": calibration,
@@ -206,6 +257,7 @@ def process_offline(
         raise ValueError(f"cannot determine sync mode from config/raw acquisition_config: {mode!r}")
     frames = _csv_rows(raw / "camera_frames.csv")
     latches = _csv_rows(raw / "xps_external_latch.csv")
+    h5_validation = _annotate_h5_row_validation(raw, raw_acq, cfg, frames)
     proc_errors: list[str] = []
     latch_capacity_info = None
     if mode == "camera_timestamp_xps_latch":
@@ -253,6 +305,10 @@ def process_offline(
             "calibration": loaded["calibration"],
             "latch_capacity": latch_capacity_info,
             "capacity_errors": list(proc_errors),
+            "h5_validation": h5_validation,
+            "config_errors": list(meta.get("config_errors") or []),
+            "calibration_version_top": meta.get("calibration_version_top"),
+            "calibration_version_inner": meta.get("calibration_version_inner"),
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "note": "Raw inputs preserved in raw_input/; this directory is a derived output.",
         },
@@ -283,6 +339,10 @@ def process_offline(
         "raw_preserved_in": "raw_input/",
         "latch_capacity": latch_capacity_info,
         "capacity_errors": list(proc_errors),
+        "h5_validation": h5_validation,
+        "config_errors": list(meta.get("config_errors") or []),
+        "calibration_version_top": meta.get("calibration_version_top"),
+        "calibration_version_inner": meta.get("calibration_version_inner"),
     }
     qpath.write_text(json.dumps(q, ensure_ascii=False, indent=2), encoding="utf-8")
     out_hashes = {
@@ -303,6 +363,10 @@ def process_offline(
         "calibration": loaded["calibration"],
         "latch_capacity": latch_capacity_info,
         "capacity_errors": list(proc_errors),
+        "h5_validation": h5_validation,
+        "config_errors": list(meta.get("config_errors") or []),
+        "calibration_version_top": meta.get("calibration_version_top"),
+        "calibration_version_inner": meta.get("calibration_version_inner"),
     }
     (out / "offline_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
