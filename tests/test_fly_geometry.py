@@ -257,7 +257,8 @@ class FlyGeometryTests(unittest.TestCase):
         self.assertIn(("vel", 2.5), m.calls)
         self.assertIn(("acc", 600.0), m.calls)
 
-    def _run_uniform_worker_with_motion_failure(self, fail_restore=False):
+    def _run_uniform_worker_with_motion_failure(self, fail_restore=False,
+                                                is_swap=False, logical_axis=1):
         from PyQt6.QtCore import QCoreApplication
         app = QCoreApplication.instance() or QCoreApplication([])
         logs = []
@@ -275,6 +276,9 @@ class FlyGeometryTests(unittest.TestCase):
                 return None
 
         class Mot(FakeMotion):
+            def __init__(self):
+                super().__init__()
+                self.axis_calls = []
             def get_position(self, axis):
                 return 10.0
             def move_to(self, *a, **k):
@@ -282,6 +286,7 @@ class FlyGeometryTests(unittest.TestCase):
             def abort_axis(self, axis):
                 self.calls.append(("abort", axis))
             def set_axis_velocity(self, axis, value):
+                self.axis_calls.append(("vel", axis, value))
                 self.calls.append(("vel", value))
                 if (fail_restore and value == 2.5) or value == 50.0:
                     if value == 50.0:
@@ -290,18 +295,37 @@ class FlyGeometryTests(unittest.TestCase):
                     raise RuntimeError("simulated restore failure")
                 self.velocity = value
                 return True
+            def set_axis_acceleration(self, axis, value):
+                self.axis_calls.append(("acc", axis, value))
+                self.calls.append(("acc", value))
+                self.accel = value
+                return True
 
         m = Mot()
         w = main.FlyScanWorker(
             camera=Cam(), motion=m, scanner=types.SimpleNamespace(step=0.1),
             exposure_time_ms=0.4, crop_params=(4, 4, 0, 0),
-            fly_axis=1, speed_mm_s=50, uniform_mode=True,
+            axis_mapping=(is_swap, False, False),
+            fly_axis=logical_axis, speed_mm_s=50, uniform_mode=True,
             fast_range_mm=1.0, slow_step_mm=0.1, slow_steps=1,
             accel_mm_s2=450.0, guard_mm=0.1,
         )
         w.log_signal.connect(lambda msg, level: logs.append((level, msg)))
         w.run()
         return w, m, logs
+
+    def test_worker_swap_exception_restores_the_same_physical_fly_axis(self):
+        w, m, _ = self._run_uniform_worker_with_motion_failure(
+            is_swap=True, logical_axis=0
+        )
+        # logical X with swap -> physical axis 1; restore must also target 1.
+        self.assertEqual({axis for _kind, axis, _v in m.axis_calls}, {1})
+        self.assertIn(("vel", 1, 50.0), m.axis_calls)
+        self.assertIn(("acc", 1, 450.0), m.axis_calls)
+        self.assertIn(("vel", 1, 2.5), m.axis_calls)
+        self.assertIn(("acc", 1, 600.0), m.axis_calls)
+        self.assertEqual(m.velocity, 2.5)
+        self.assertEqual(m.accel, 600.0)
 
     def test_worker_exception_after_apply_restores_speed_and_accel_in_finally(self):
         w, m, _ = self._run_uniform_worker_with_motion_failure()
