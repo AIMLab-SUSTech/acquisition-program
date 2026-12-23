@@ -795,6 +795,9 @@ def write_sync_outputs(
             errs.append(f"duplicate_frame_index:{idx}")
         for idx in anchor_info.get("duplicate_latch_indices") or []:
             errs.append(f"duplicate_latch_index:{idx}")
+        n_edge_unknown = sum(1 for m in mapping if m.get("reason") == "edge_unknown")
+        if n_edge_unknown:
+            errs.append(f"edge_unknown:{n_edge_unknown}")
         # coverage diagnostics within the declared scope only; out-of-scope
         # records are retained in raw CSV but explicitly excluded, not errors.
         scope_info = anchor_info.get("scope") or {}

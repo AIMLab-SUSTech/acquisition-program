@@ -96,6 +96,20 @@ class SyncPipelineTests(unittest.TestCase):
             self.assertTrue((Path(d) / "camera_frames.csv").exists())
             self.assertTrue((Path(d) / "xps_external_latch.csv").exists())
 
+    def test_anchored_but_unknown_edge_stays_unpaired(self):
+        with tempfile.TemporaryDirectory() as d:
+            latches = make_latches(3, edge="unknown")
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=make_frames(3), latches=latches, anchors=anchors_for(2),
+                calibration=make_cal(), velocity_by_frame={
+                    i: {"vx": 0, "vy": 50, "uniform": True} for i in range(3)
+                },
+            )
+            self.assertEqual(r["paired_frames"], 0)
+            self.assertEqual(r["motion_estimates_valid"], 0)
+            self.assertIn("edge_unknown:3", r["errors"])
+
     def test_true_positive_three_frames_three_latches(self):
         with tempfile.TemporaryDirectory() as d:
             frames = make_frames(3)
