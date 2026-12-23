@@ -575,6 +575,8 @@ class xps(MotionController):
                 ret, velo, accl, jt0, jt1 = self.xps._xps.PositionerSGammaParametersGet(
                     self.xps._sid, stage
                 )
+                if ret != 0 or velo is None:
+                    return None
                 return float(velo)
             except Exception:
                 return None
