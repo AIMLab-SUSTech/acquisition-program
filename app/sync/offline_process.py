@@ -206,6 +206,32 @@ def process_offline(
         raise ValueError(f"cannot determine sync mode from config/raw acquisition_config: {mode!r}")
     frames = _csv_rows(raw / "camera_frames.csv")
     latches = _csv_rows(raw / "xps_external_latch.csv")
+    proc_errors: list[str] = []
+    latch_capacity_info = None
+    if mode == "camera_timestamp_xps_latch":
+        latch_cfg = raw_acq.get("latch") or {}
+        if isinstance(latch_cfg, dict):
+            nb_raw = latch_cfg.get("nb_points")
+            try:
+                nb_cap = int(str(nb_raw).strip()) if nb_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                nb_cap = None
+            if nb_cap is not None:
+                latch_capacity_info = {
+                    "configured_nb_points": nb_cap,
+                    "rows_in_raw_file": len(latches),
+                }
+                if len(latches) > nb_cap:
+                    msg = (
+                        "latch_rows_exceed_configured_nb_points:"
+                        f"{len(latches)}>{nb_cap}"
+                    )
+                    proc_errors.append(msg)
+                    for row in latches:
+                        row["valid"] = "False"
+                        row["status"] = (
+                            (row.get("status") or "") + ";capacity_overflow"
+                        ).strip(";")
     nominal_period = cfg.get("nominal_frame_period_s")
     if nominal_period is None:
         cam = raw_acq.get("camera_config") or {}
@@ -225,6 +251,8 @@ def process_offline(
             "anchors": loaded["anchors"],
             "pairing_scope": loaded["pairing_scope"],
             "calibration": loaded["calibration"],
+            "latch_capacity": latch_capacity_info,
+            "capacity_errors": list(proc_errors),
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "note": "Raw inputs preserved in raw_input/; this directory is a derived output.",
         },
@@ -240,6 +268,7 @@ def process_offline(
         calibration=loaded["calibration"],
         velocity_by_frame=loaded["velocity_by_frame"],
         nominal_frame_period_s=float(nominal_period) if nominal_period not in (None, "") else None,
+        errors=proc_errors,
         conclusion=("camera_timestamp_only" if mode == "camera_timestamp" else None),
     )
     # Add offline provenance to the report too (pipeline report is already written).
@@ -252,6 +281,8 @@ def process_offline(
         "calibration_version": meta["calibration_version"],
         "velocity_source": meta["velocity_source"],
         "raw_preserved_in": "raw_input/",
+        "latch_capacity": latch_capacity_info,
+        "capacity_errors": list(proc_errors),
     }
     qpath.write_text(json.dumps(q, ensure_ascii=False, indent=2), encoding="utf-8")
     out_hashes = {
@@ -270,6 +301,8 @@ def process_offline(
         "anchors": loaded["anchors"],
         "pairing_scope": loaded["pairing_scope"],
         "calibration": loaded["calibration"],
+        "latch_capacity": latch_capacity_info,
+        "capacity_errors": list(proc_errors),
     }
     (out / "offline_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"

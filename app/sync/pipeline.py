@@ -179,26 +179,164 @@ def normalize_latches(latches: Sequence[dict]) -> list[dict]:
         except ValueError:
             valid = False
             status = (str(raw.get("status") or "") + ";invalid_valid_bool").strip(";")
+        raw_edge = str(raw.get("edge_state") or raw.get("edge") or "unknown").strip().lower()
+        raw_edge_norm = raw_edge if raw_edge in {"start", "end", "unknown"} else "unknown"
         rec = {
             "latch_index": _i(raw.get("latch_index"), pos),
             "raw_x": raw.get("raw_x"),
             "raw_y": raw.get("raw_y"),
             "x_unit": raw.get("x_unit") or raw.get("units") or "controller_raw",
             "y_unit": raw.get("y_unit") or raw.get("units") or "controller_raw",
-            "edge_state": raw.get("edge_state") or raw.get("edge") or "unknown",
+            "edge_state": raw_edge,
+            "raw_edge_state": raw_edge,
+            "effective_edge": raw_edge_norm,
+            "edge_source": "raw_latch",
+            "edge_derivation_version": "",
+            "effective_edge_reason": "",
             "valid": valid,
-            "edge": raw.get("edge") or raw.get("edge_state") or "unknown",
+            "edge": raw_edge,
             "status": status,
             "source": raw.get("source") or "xps_external_latch",
             "line": _i(raw.get("line")),
             "direction": _i(raw.get("direction")),
             "segment": raw.get("segment") or "",
         }
+        if raw_edge not in {"start", "end", "unknown"}:
+            rec["valid"] = False
+            rec["effective_edge"] = "unknown"
+            rec["effective_edge_reason"] = "invalid_edge_enum"
+            rec["status"] = (rec["status"] + ";invalid_edge_enum").strip(";")
         if rec["raw_x"] is None or rec["raw_y"] is None:
             rec["valid"] = False
             rec["status"] = (rec["status"] + ";missing_position").strip(";")
         out.append(rec)
     return out
+
+
+def _explicit_true(v) -> bool:
+    return _parse_bool_text(v, False) is True
+
+
+def _validate_edge_derivation(derivation, cal_edge, cal_version):
+    errors = []
+    if not isinstance(derivation, dict):
+        return ["edge_derivation_not_object"]
+    derived = str(derivation.get("derived_edge") or "").strip().lower()
+    if derived not in {"start", "end"}:
+        errors.append("edge_derivation_derived_edge_invalid")
+    for key in ("version", "calibration_version", "evidence", "device_id",
+                "fireall_polarity", "wiring"):
+        val = derivation.get(key)
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"edge_derivation_missing_{key}")
+    if not _explicit_true(derivation.get("validated")):
+        errors.append("edge_derivation_validated_not_true")
+    cal_version_der = derivation.get("calibration_version")
+    if isinstance(cal_version_der, str) and cal_version_der.strip() and cal_version:
+        if cal_version_der.strip() != str(cal_version).strip():
+            errors.append("edge_derivation_calibration_version_mismatch")
+    if cal_edge not in {"start", "end"}:
+        errors.append("edge_derivation_requires_calibrated_edge")
+    elif derived in {"start", "end"} and derived != cal_edge:
+        errors.append("edge_derivation_conflicts_with_calibration_edge")
+    return errors
+
+
+def apply_calibration_edges(latches: list[dict], calibration: dict | None):
+    """Resolve effective latch edge with strict raw/independent-calibration checks.
+
+    * Raw start/end is authoritative only if independent calibration does not
+      explicitly contradict it (calibration.edge or edge_derivation).
+    * Raw unknown may only become start/end through an explicit, complete,
+      validated edge_derivation with provenance (device/polarity/wiring/version).
+    * Any conflict/contradiction/invalid enum leaves effective_edge unknown and
+      returns errors; raw_edge_state is never overwritten.
+    """
+    cal = calibration or {}
+    errors = []
+    cal_edge_raw = str(cal.get("edge") or "unknown").strip().lower()
+    cal_edge_invalid = cal_edge_raw not in {"start", "end", "unknown"}
+    if cal_edge_invalid:
+        errors.append(f"invalid_calibration_edge:{cal_edge_raw}")
+        cal_edge = "unknown"
+    else:
+        cal_edge = cal_edge_raw
+    cal_version = cal.get("version") or cal.get("calibration_version")
+    derivation = cal.get("edge_derivation")
+    derivation_errors = []
+    if derivation is not None:
+        if _strict_bool(cal.get("calibrated")) is not True:
+            errors.append("edge_derivation_requires_calibrated_true")
+        if _strict_bool(cal.get("edge_known")) is not True:
+            errors.append("edge_derivation_requires_edge_known_true")
+    derivation_derived = "unknown"
+    if derivation is not None:
+        derivation_errors = _validate_edge_derivation(derivation, cal_edge, cal_version)
+        if isinstance(derivation, dict):
+            derivation_derived = str(derivation.get("derived_edge") or "").strip().lower()
+    error_set = set(errors)
+    error_set.update(derivation_errors)
+    counts = {}
+    for l in latches:
+        raw = str(l.get("raw_edge_state") or "unknown").strip().lower()
+        l["raw_edge_state"] = raw
+        l["edge_source"] = ""
+        l["edge_derivation_version"] = ""
+        l["effective_edge"] = "unknown"
+        reason = ""
+        if raw not in {"start", "end", "unknown"}:
+            reason = "invalid_edge_enum"
+            error_set.add(f"invalid_raw_edge_enum:{raw}")
+        elif cal_edge_invalid:
+            reason = "calibration_edge_invalid"
+            error_set.add(f"invalid_calibration_edge:{cal_edge_raw}")
+        elif raw in {"start", "end"}:
+            if cal_edge in {"start", "end"} and cal_edge != raw:
+                reason = "edge_conflict"
+                error_set.add(f"raw_calibration_edge_conflict:raw={raw},cal={cal_edge}")
+            elif derivation is not None:
+                if derivation_errors:
+                    reason = "edge_derivation_invalid"
+                    error_set.update(derivation_errors)
+                elif derivation_derived != raw:
+                    reason = "edge_derivation_conflict"
+                    error_set.add(
+                        f"raw_derivation_edge_conflict:raw={raw},derived={derivation_derived}"
+                    )
+                else:
+                    l["effective_edge"] = raw
+                    l["edge_source"] = "raw_and_calibration_derivation"
+                    l["edge_derivation_version"] = str(derivation.get("version") or "")
+            else:
+                l["effective_edge"] = raw
+                l["edge_source"] = "raw_latch"
+        else:  # raw unknown
+            if derivation is None:
+                reason = "edge_unknown_no_derivation"
+            elif derivation_errors:
+                reason = "edge_derivation_invalid"
+                error_set.update(derivation_errors)
+            elif cal_edge not in {"start", "end"}:
+                reason = "edge_unknown_calibration_edge_missing"
+                error_set.add("edge_derivation_requires_calibrated_edge")
+            elif derivation_derived != cal_edge:
+                reason = "edge_derivation_conflict"
+                error_set.add(
+                    f"calibration_derivation_edge_conflict:cal={cal_edge},derived={derivation_derived}"
+                )
+            else:
+                l["effective_edge"] = derivation_derived
+                l["edge_source"] = "derived_calibration"
+                l["edge_derivation_version"] = str(derivation.get("version") or "")
+        l["effective_edge_reason"] = reason
+        if reason:
+            counts[reason] = counts.get(reason, 0) + 1
+    for reason, n in counts.items():
+        error_set.add(f"{reason}:{n}")
+    if derivation is not None and derivation_errors:
+        for e in derivation_errors:
+            error_set.add(e)
+    return sorted(error_set)
 
 
 def _strict_int(v):
@@ -347,10 +485,19 @@ def validate_anchors(
             errors.append(f"anchor_latch_missing:{li}")
         elif not l.get("valid"):
             errors.append(f"anchor_latch_invalid:{li}")
-        parsed.append({
+        rec = {
             "frame_index": fi, "latch_index": li, "kind": kind,
             "evidence": evidence.strip(),
-        })
+        }
+        if raw.get("line") is not None:
+            rec["line"] = raw.get("line")
+            if f is not None and f.get("line") is not None and str(f.get("line")) != str(raw.get("line")):
+                errors.append(f"anchor_line_mismatch:{fi}:{li}")
+        if raw.get("segment") is not None:
+            rec["segment"] = raw.get("segment")
+            if f is not None and f.get("segment") is not None and str(f.get("segment")) != str(raw.get("segment")):
+                errors.append(f"anchor_segment_mismatch:{fi}:{li}")
+        parsed.append(rec)
     if len(parsed) < 2:
         errors.append("need_start_and_end_anchors")
     starts = [p for p in parsed if p["kind"] == "start"]
@@ -431,6 +578,9 @@ def build_frame_latch_map(
             "latch_index": None,
             "pairing_basis": "none",
             "match_valid": False,
+            "raw_edge_state": "",
+            "effective_edge": "",
+            "edge_source": "",
             "line": f.get("line"),
             "direction": f.get("direction"),
             "segment": f.get("segment"),
@@ -449,6 +599,10 @@ def build_frame_latch_map(
             continue
         l_idx = fi + delta
         l = l_by_idx.get(l_idx)
+        if l is not None:
+            row["raw_edge_state"] = l.get("raw_edge_state") or l.get("edge_state") or ""
+            row["effective_edge"] = l.get("effective_edge") or ""
+            row["edge_source"] = l.get("edge_source") or ""
         anchor = anchor_by_f.get(fi)
         # A gap in frame numbering or an extra/unmatched latch breaks trust
         # until the next explicit anchor.
@@ -479,9 +633,9 @@ def build_frame_latch_map(
         elif not l.get("valid"):
             row_ok = False
             reason = "latch_invalid"
-        elif str(l.get("edge_state")).lower() in {"unknown", "", "none", "both"}:
+        elif str(l.get("effective_edge") or l.get("edge_state") or "unknown").lower() not in {"start", "end"}:
             row_ok = False
-            reason = "edge_unknown"
+            reason = l.get("effective_edge_reason") or "edge_unknown"
         elif not trusted and not is_anchor:
             row_ok = False
             reason = "untrusted_after_previous_anomaly"
@@ -607,6 +761,11 @@ def estimate_motion_rows(
             out.append(rec)
             continue
         problems = []
+        effective_latch_edge = str(l.get("effective_edge") or "").strip().lower()
+        if effective_latch_edge not in {"start", "end"}:
+            problems.append("latch_effective_edge_unknown")
+        elif effective_latch_edge != edge:
+            problems.append("latch_effective_edge_mismatch_calibration")
         if _strict_bool(cal.get("calibrated")) is not True:
             problems.append("calibrated_not_true")
         if _strict_bool(cal.get("edge_known")) is not True:
@@ -752,6 +911,9 @@ def write_sync_outputs(
         frames_in.append(r)
     fr = normalize_frames(frames_in)
     la = normalize_latches(latches or []) if mode == "camera_timestamp_xps_latch" else []
+    edge_errors = []
+    if la:
+        edge_errors = apply_calibration_edges(la, calibration)
     if mode == "camera_timestamp":
         mapping = [{
             "frame_index": f["frame_index"], "saved_index": f.get("saved_index"),
@@ -783,7 +945,7 @@ def write_sync_outputs(
     latch_valid = [l for l in la if l.get("valid")]
     paired = [m for m in mapping if m.get("match_valid")]
     motion_valid = [m for m in estimates if m.get("motion_valid")]
-    errs = list(errors or []) + list(anchor_info.get("errors") or [])
+    errs = list(errors or []) + list(anchor_info.get("errors") or []) + list(edge_errors)
     if mode == "camera_timestamp_xps_latch":
         if len(fr) != len(la):
             errs.append("frame_latch_count_mismatch")
@@ -857,13 +1019,16 @@ def write_sync_outputs(
     ]
     _write_csv(out / "camera_frames.csv", fr, frame_fields)
     latch_fields = [
-        "latch_index", "raw_x", "raw_y", "x_unit", "y_unit", "edge_state",
+        "latch_index", "raw_x", "raw_y", "x_unit", "y_unit",
+        "edge_state", "raw_edge_state", "effective_edge", "edge_source",
+        "edge_derivation_version", "effective_edge_reason",
         "edge", "valid", "status", "source", "line", "direction", "segment",
     ]
     _write_csv(out / "xps_external_latch.csv", la, latch_fields)
     map_fields = [
         "frame_index", "saved_index", "filename", "latch_index",
-        "pairing_basis", "match_valid", "line", "direction", "segment",
+        "pairing_basis", "match_valid", "raw_edge_state", "effective_edge",
+        "edge_source", "line", "direction", "segment",
         "validity", "reason",
     ]
     _write_csv(out / "frame_position_map.csv", mapping, map_fields)

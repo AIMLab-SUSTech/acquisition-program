@@ -69,6 +69,21 @@ def make_cal(**over):
     return cal
 
 
+def make_derivation(derived="start", **over):
+    d = {
+        "version": "edge-derivation-v1",
+        "calibration_version": "cal-test-v1",
+        "derived_edge": derived,
+        "evidence": "synthetic field calibration record: FIRE polarity + wiring + scope",
+        "device_id": "SYNTHETIC Zyla + XPS-D",
+        "fireall_polarity": "FIRE falling verified, conditioned Sync Input 1 rising",
+        "wiring": "AUX OUT1 FIRE -> LT1016 -> GPIO5 Sync Input 1",
+        "validated": True,
+    }
+    d.update(over)
+    return d
+
+
 class SyncPipelineTests(unittest.TestCase):
     def test_legacy_writes_nothing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -115,7 +130,222 @@ class SyncPipelineTests(unittest.TestCase):
             )
             self.assertEqual(r["paired_frames"], 0)
             self.assertEqual(r["motion_estimates_valid"], 0)
-            self.assertIn("edge_unknown:3", r["errors"])
+            self.assertIn("edge_unknown_no_derivation:3", r["errors"])
+
+    def test_raw_edge_calibration_conflict_rejected(self):
+        for raw_edge, cal_edge in (("start", "end"), ("end", "start")):
+            with self.subTest(raw=raw_edge, cal=cal_edge), tempfile.TemporaryDirectory() as d:
+                cal = make_cal(edge=cal_edge)
+                r = write_sync_outputs(
+                    Path(d), mode="camera_timestamp_xps_latch", config={},
+                    frames=make_frames(3), latches=make_latches(3, edge=raw_edge),
+                    anchors=anchors_for(2), calibration=cal,
+                    velocity_by_frame={i: {"vx": 0, "vy": 50, "uniform": True} for i in range(3)},
+                )
+                self.assertEqual(r["paired_frames"], 0)
+                self.assertEqual(r["motion_estimates_valid"], 0)
+                self.assertTrue(any(
+                    f"raw_calibration_edge_conflict:raw={raw_edge},cal={cal_edge}" in e
+                    for e in r["errors"]
+                ))
+
+    def test_unknown_raw_edge_with_complete_derivation_is_allowed(self):
+        with tempfile.TemporaryDirectory() as d:
+            cal = make_cal(edge="start",
+                           version="cal-test-v1",
+                           edge_derivation=make_derivation("start"))
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=make_frames(3), latches=make_latches(3, edge="unknown"),
+                anchors=anchors_for(2), calibration=cal,
+                velocity_by_frame={i: {"vx": 0, "vy": 50, "uniform": True} for i in range(3)},
+            )
+            self.assertEqual(r["paired_frames"], 3)
+            self.assertEqual(r["motion_estimates_valid"], 3)
+            self.assertEqual(r["errors"], [])
+            lrows = list(csv.DictReader((Path(d) / "xps_external_latch.csv").open(encoding="utf-8")))
+            self.assertEqual(lrows[0]["raw_edge_state"], "unknown")
+            self.assertEqual(lrows[0]["effective_edge"], "start")
+            self.assertEqual(lrows[0]["edge_source"], "derived_calibration")
+            self.assertEqual(lrows[0]["edge_derivation_version"], "edge-derivation-v1")
+            mrows = list(csv.DictReader((Path(d) / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertEqual(mrows[0]["raw_edge_state"], "unknown")
+            self.assertEqual(mrows[0]["effective_edge"], "start")
+
+    def test_unknown_raw_edge_without_derivation_or_incomplete_derivation_rejected(self):
+        cases = [
+            ("missing", None),
+            ("no_evidence", make_derivation(evidence="")),
+            ("not_validated", make_derivation(validated=False)),
+            ("wrong_cal_version", make_derivation(calibration_version="other")),
+            ("conflicting_edge", make_derivation("end")),
+        ]
+        for label, deriv in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as d:
+                cal = make_cal(edge="start", version="cal-test-v1")
+                if deriv is not None:
+                    cal["edge_derivation"] = deriv
+                r = write_sync_outputs(
+                    Path(d), mode="camera_timestamp_xps_latch", config={},
+                    frames=make_frames(3), latches=make_latches(3, edge="unknown"),
+                    anchors=anchors_for(2), calibration=cal,
+                    velocity_by_frame={i: {"vx": 0, "vy": 50, "uniform": True} for i in range(3)},
+                )
+                self.assertEqual(r["paired_frames"], 0, label)
+                self.assertEqual(r["motion_estimates_valid"], 0, label)
+                self.assertTrue(r["errors"], label)
+
+    def test_raw_edge_conflicting_with_derivation_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            cal = make_cal(edge="end", version="cal-test-v1",
+                           edge_derivation=make_derivation("end"))
+            # Raw says start, explicit derivation says end: contradictory fields.
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=make_frames(3), latches=make_latches(3, edge="start"),
+                anchors=anchors_for(2), calibration=cal,
+                velocity_by_frame={i: {"vx": 0, "vy": 50, "uniform": True} for i in range(3)},
+            )
+            self.assertEqual(r["paired_frames"], 0)
+            self.assertTrue(r["errors"])
+
+    def test_invalid_raw_edge_enum_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            latches = make_latches(3, edge="both")
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=make_frames(3), latches=latches, anchors=anchors_for(2),
+                calibration=make_cal(edge="start"),
+            )
+            self.assertEqual(r["paired_frames"], 0)
+            self.assertTrue(any("invalid_raw_edge_enum:both" in e for e in r["errors"]))
+
+    def test_two_line_camera_restart_extra_exposures_and_saved_indices(self):
+        frames = [make_frames(7)[i] for i in (0, 1, 4, 5, 6)]
+        for saved, (frame, f) in enumerate(zip((0, 1, 4, 5, 6), frames)):
+            f["frame_index"] = frame
+            f["saved_index"] = saved
+            f["line"] = 0 if frame < 4 else 1
+            f["segment"] = "line0_start" if frame == 0 else (
+                "line1_start" if frame == 4 else ("line0" if frame == 1 else "line1")
+            )
+        latches = make_latches(7, edge="start")
+        for i, l in enumerate(latches):
+            l["raw_y"] = i * 1.0
+        base_anchors = [
+            {"frame_index": 0, "latch_index": 0, "kind": "start",
+             "evidence": "line0 start observed", "line": 0},
+            {"frame_index": 6, "latch_index": 6, "kind": "end",
+             "evidence": "line1 end observed", "line": 1},
+        ]
+        # Without an explicit line1 anchor, the gap/extra-latch interval
+        # must stay untrusted; only the independently anchored end restores.
+        with tempfile.TemporaryDirectory() as d:
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=frames, latches=latches, anchors=base_anchors,
+                calibration=make_cal(),
+                velocity_by_frame={i: {"vx": 0, "vy": 50, "uniform": True}
+                                   for i in (0, 1, 4, 5, 6)},
+            )
+            self.assertEqual(r["paired_frames"], 3)
+            self.assertEqual(r["motion_estimates_valid"], 3)
+            self.assertEqual(r["extra_latch_indices"], [2, 3])
+            self.assertIn("frame_latch_count_mismatch", r["errors"])
+            rows = list(csv.DictReader(
+                (Path(d) / "frame_position_map.csv").open(encoding="utf-8")))
+            by_frame = {int(x["frame_index"]): x for x in rows}
+            self.assertEqual([by_frame[i]["saved_index"] for i in (0, 1, 4, 5, 6)],
+                             ["0", "1", "2", "3", "4"])
+            self.assertEqual(by_frame[4]["match_valid"], "False")
+            self.assertEqual(by_frame[4]["reason"], "camera_frame_invalid")
+            self.assertEqual(by_frame[5]["reason"], "untrusted_after_previous_anomaly")
+            self.assertEqual([int(x["frame_index"]) for x in rows], [0, 1, 4, 5, 6])
+            crows = list(csv.DictReader(
+                (Path(d) / "camera_frames.csv").open(encoding="utf-8")))
+            self.assertEqual({x["segment"] for x in crows},
+                             {"line0_start", "line0", "line1_start", "line1"})
+        # With an independent line1 anchor the line can recover without
+        # pretending the whole scan shares one count/offset.
+        with tempfile.TemporaryDirectory() as d:
+            anchors = [
+                base_anchors[0],
+                {"frame_index": 5, "latch_index": 5, "kind": "anchor",
+                 "evidence": "line1 restart observed independently", "line": 1},
+                base_anchors[1],
+            ]
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=frames, latches=latches, anchors=anchors,
+                calibration=make_cal(),
+                velocity_by_frame={i: {"vx": 0, "vy": 50, "uniform": True}
+                                   for i in (0, 1, 4, 5, 6)},
+            )
+            self.assertEqual(r["paired_frames"], 4)
+            self.assertEqual(r["motion_estimates_valid"], 4)
+            self.assertEqual(r["extra_latch_indices"], [2, 3])
+            self.assertEqual(r["anchors"][1]["line"], 1)
+            rows = list(csv.DictReader(
+                (Path(d) / "frame_position_map.csv").open(encoding="utf-8")))
+            by_frame = {int(x["frame_index"]): x for x in rows}
+            self.assertEqual(by_frame[4]["match_valid"], "False")
+            for i in (0, 1, 5, 6):
+                self.assertEqual(by_frame[i]["match_valid"], "True")
+
+    def test_line_offset_shift_or_tail_unread_latches_do_not_cross_pair(self):
+        # Extra latches during positioning shift the offset for the next line.
+        # A global fixed offset may not silently absorb that shift.
+        frames = [make_frames(6)[i] for i in (0, 1, 4, 5)]
+        for saved, (idx, f) in enumerate(zip((0, 1, 4, 5), frames)):
+            f["frame_index"] = idx
+            f["saved_index"] = saved
+            f["line"] = 0 if idx < 4 else 1
+            f["segment"] = "line0" if idx < 4 else "line1"
+        latches = make_latches(4, edge="start")
+        for l, idx in zip(latches, (0, 1, 6, 7)):
+            l["latch_index"] = idx
+        anchors = [
+            {"frame_index": 0, "latch_index": 0, "kind": "start", "evidence": "line0 start"},
+            {"frame_index": 4, "latch_index": 6, "kind": "anchor", "evidence": "line1 restart"},
+            {"frame_index": 5, "latch_index": 7, "kind": "end", "evidence": "line1 end"},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=frames, latches=latches, anchors=anchors,
+                calibration=make_cal(),
+            )
+            self.assertEqual(r["paired_frames"], 0)
+            self.assertEqual(r["motion_estimates_valid"], 0)
+            self.assertTrue(any("scope_endpoint_span_mismatch" in e for e in r["errors"]))
+            self.assertTrue((Path(d) / "camera_frames.csv").is_file())
+        # Trailing unread latches produce a count mismatch/extra-row errors;
+        # they are preserved but never paired by count.
+        frames2 = make_frames(3)
+        latches2 = make_latches(5, edge="start")
+        with tempfile.TemporaryDirectory() as d:
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=frames2, latches=latches2,
+                anchors=anchors_for(2), calibration=make_cal(),
+            )
+            self.assertEqual(r["paired_frames"], 0)
+            self.assertTrue(any("scope_endpoint_span_mismatch" in e for e in r["errors"]))
+            self.assertIn("frame_latch_count_mismatch", r["errors"])
+            lrows = list(csv.DictReader(
+                (Path(d) / "xps_external_latch.csv").open(encoding="utf-8")))
+            self.assertEqual(len(lrows), 5)
+
+    def test_invalid_calibration_edge_enum_rejected_even_with_known_raw_edge(self):
+        with tempfile.TemporaryDirectory() as d:
+            cal = make_cal(edge="rising")
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config={},
+                frames=make_frames(3), latches=make_latches(3, edge="start"),
+                anchors=anchors_for(2), calibration=cal,
+            )
+            self.assertEqual(r["paired_frames"], 0)
+            self.assertIn("invalid_calibration_edge:rising", r["errors"])
 
     def test_true_positive_three_frames_three_latches(self):
         with tempfile.TemporaryDirectory() as d:
@@ -371,8 +601,8 @@ class SyncPipelineTests(unittest.TestCase):
     def test_motion_end_edge_and_reverse_velocity(self):
         with tempfile.TemporaryDirectory() as d:
             frames = make_frames(3)
-            latches = make_latches(3)
-            # reverse direction with Y start edge, zero latency explicitly
+            latches = make_latches(3, edge="end")
+            # reverse direction with Y end edge, zero latency explicitly
             vel = {i: {"vx": 0.0, "vy": -50.0, "uniform": True} for i in range(3)}
             cal = make_cal(edge="end", latency_s=0.0, x_direction=-1.0, y_direction=1.0)
             r = write_sync_outputs(
@@ -405,7 +635,7 @@ class SyncPipelineTests(unittest.TestCase):
                 vel = {i: {"vx": 0.0, "vy": v, "uniform": True} for i in range(3)}
                 r = write_sync_outputs(
                     Path(d), mode="camera_timestamp_xps_latch", config={},
-                    frames=make_frames(3), latches=make_latches(3),
+                    frames=make_frames(3), latches=make_latches(3, edge=edge),
                     anchors=anchors_for(2), calibration=cal, velocity_by_frame=vel,
                 )
                 self.assertEqual(r["motion_estimates_valid"], 3)

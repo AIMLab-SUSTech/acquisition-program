@@ -33,13 +33,26 @@ def raw_frames(n=3):
     } for i in range(n)]
 
 
-def raw_latches(n=3):
+def raw_latches(n=3, edge="start"):
     return [{
         "latch_index": i, "raw_x": str(1.0 + i * 0.5), "raw_y": str(2.0 + i * 0.25),
         "x_unit": "controller_raw_uncalibrated", "y_unit": "controller_raw_uncalibrated",
-        "edge_state": "start", "edge": "start", "valid": True,
+        "edge_state": edge, "edge": edge, "valid": True,
         "status": "synthetic",
     } for i in range(n)]
+
+
+def edge_derivation(derived="start"):
+    return {
+        "version": "edge-derivation-v1",
+        "calibration_version": "cal-synthetic-v1",
+        "derived_edge": derived,
+        "evidence": "synthetic FIRE polarity/wiring/device calibration record",
+        "device_id": "SYNTHETIC Zyla + XPS-D",
+        "fireall_polarity": "FIRE falling; conditioned Sync Input 1 rising",
+        "wiring": "AUX OUT1 FIRE -> LT1016 -> GPIO5 Sync Input 1",
+        "validated": True,
+    }
 
 
 def make_raw(d: Path):
@@ -94,6 +107,71 @@ def make_cfg(d: Path, anchors=True, velocity=True):
 
 
 class SyncOfflineProcessTests(unittest.TestCase):
+    def test_unknown_raw_edge_with_independent_derivation_offline(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = d / "raw_unknown"
+            write_sync_outputs(
+                raw, mode="camera_timestamp_xps_latch",
+                config={"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic"},
+                frames=raw_frames(), latches=raw_latches(edge="unknown"),
+                nominal_frame_period_s=0.011724845,
+            )
+            cfg = make_cfg(d)
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            data["calibration"]["edge_derivation"] = edge_derivation("start")
+            cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            out = d / "out"
+            report = process_offline(raw, out, cfg)
+            self.assertEqual(report["paired_frames"], 3)
+            self.assertEqual(report["motion_estimates_valid"], 3)
+            self.assertEqual(report["errors"], [])
+            lrows = list(csv.DictReader((out / "xps_external_latch.csv").open(encoding="utf-8")))
+            self.assertEqual(lrows[0]["raw_edge_state"], "unknown")
+            self.assertEqual(lrows[0]["edge_source"], "derived_calibration")
+            # Raw input remains untouched and still says unknown.
+            rrows = list(csv.DictReader((raw / "xps_external_latch.csv").open(encoding="utf-8")))
+            self.assertEqual(rrows[0]["edge_state"], "unknown")
+            manifest = json.loads((out / "offline_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["calibration"]["edge_derivation"]["fireall_polarity"],
+                             "FIRE falling; conditioned Sync Input 1 rising")
+
+    def test_conflicting_raw_and_calibrated_edge_offline_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = d / "raw_start"
+            write_sync_outputs(
+                raw, mode="camera_timestamp_xps_latch",
+                config={"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic"},
+                frames=raw_frames(), latches=raw_latches(edge="start"),
+                nominal_frame_period_s=0.011724845,
+            )
+            cfg = make_cfg(d)
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            data["calibration"]["edge"] = "end"
+            cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["paired_frames"], 0)
+            self.assertEqual(report["motion_estimates_valid"], 0)
+            self.assertTrue(any("raw_calibration_edge_conflict" in e for e in report["errors"]))
+
+    def test_latch_rows_exceeding_configured_capacity_are_unpaired(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            acq_path = raw / "acquisition_config.json"
+            acq = json.loads(acq_path.read_text(encoding="utf-8"))
+            acq["latch"] = {"nb_points": 2, "source": "synthetic"}
+            acq_path.write_text(json.dumps(acq, ensure_ascii=False, indent=2), encoding="utf-8")
+            cfg = make_cfg(d)
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["paired_frames"], 0)
+            self.assertEqual(report["motion_estimates_valid"], 0)
+            self.assertTrue(any("latch_rows_exceed_configured_nb_points:3>2" in e
+                                for e in report["errors"]))
+            cfg_out = json.loads((d / "out" / "acquisition_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg_out["offline_processing"]["latch_capacity"]["configured_nb_points"], 2)
+
     def test_true_positive_offline_process_and_raw_preservation(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

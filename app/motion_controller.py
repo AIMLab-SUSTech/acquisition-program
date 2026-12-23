@@ -98,6 +98,8 @@ class xps(MotionController):
         self._axis_posname = {}
         self._multi_group_axes = {}
         self._async_sid = None
+        self._acq_motion_params_untrusted = False
+        self._acq_motion_params_error = ""
         
         try:
             from newportxps import NewportXPS
@@ -480,6 +482,31 @@ class xps(MotionController):
             return None
         position = float(self.get_position(axis))
         return min(position - float(low), float(high) - position)
+
+    def mark_motion_params_untrusted(self, reason):
+        """记录飞扫速度/加速度恢复失败，阻止下一次自动运动。"""
+        self._acq_motion_params_untrusted = True
+        self._acq_motion_params_error = str(reason)
+
+    def clear_motion_params_untrusted(self):
+        self._acq_motion_params_untrusted = False
+        self._acq_motion_params_error = ""
+
+    def axis_accel_exact(self, axis):
+        """仅返回 SGamma 实际读回加速度；读取失败返回 None（不回退到台子最大值）。"""
+        stage = self.axis_stage(axis)
+        if stage and self.xps is not None:
+            try:
+                ret, _velo, accl, _jt0, _jt1 = (
+                    self.xps._xps.PositionerSGammaParametersGet(
+                        self.xps._sid, stage
+                    )
+                )
+                if ret == 0 and accl is not None:
+                    return float(accl)
+            except Exception:
+                pass
+        return None
 
     def axis_accel(self, axis):
         """该轴当前 SGamma 加速度（mm/s²），未知时返回 None。

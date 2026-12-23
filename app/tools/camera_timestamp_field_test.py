@@ -25,6 +25,12 @@ if str(APP_DIR) not in sys.path:
 from sync.pipeline import write_sync_outputs
 
 
+def _is_true(v):
+    if isinstance(v, (bool, int)) and not isinstance(v, str):
+        return int(v) == 1
+    return str(v).strip().lower() == "true"
+
+
 def _stat(values):
     if not values:
         return {"n": 0, "min": None, "median": None, "max": None, "mean": None}
@@ -46,6 +52,8 @@ def capture_camera_only(
     height: int = 1024,
     save_h5_all: bool = False,
     sample_count: int = 20,
+    timing_only: bool = False,
+    shutter: str = "global",
 ) -> dict:
     """Capture frames using only the camera and write camera-only sync files."""
     out = Path(out_dir)
@@ -55,9 +63,13 @@ def capture_camera_only(
     n_frames = max(1, int(frames))
     period_s = max(1e-6, float(period_ms) / 1000.0)
     exposure_s = max(1e-6, float(exposure_ms) / 1000.0)
-    h5_name = "camera_only_test.h5" if save_h5_all else "samples.h5"
-    h5_path = out / h5_name
-    if save_h5_all:
+    if timing_only and save_h5_all:
+        raise ValueError("timing_only 与 save_h5_all 互斥：时间戳连续性与全帧落盘分开验证")
+    h5_name = None
+    if not timing_only:
+        h5_name = "camera_only_test.h5" if save_h5_all else "samples.h5"
+    h5_path = out / h5_name if h5_name else None
+    if save_h5_all and not timing_only:
         need = int(n_frames) * int(width) * int(height) * 2
         free = shutil.disk_usage(out).free
         if free < need * 1.05 + 512 * 1024 * 1024:
@@ -72,10 +84,24 @@ def capture_camera_only(
     dataset = None
     info_before = None
     try:
+        setter = getattr(camera, "set_shutter_mode", None)
+        if not callable(setter):
+            raise RuntimeError("相机不支持电子快门回读/切换，禁止开始仅相机验证")
+        shutter_mode = setter(shutter)
+        shutter_readback = camera.shutter_mode() if hasattr(camera, "shutter_mode") else shutter_mode
+        if str(shutter_readback or "").strip().lower() != str(shutter).strip().lower():
+            raise RuntimeError(
+                f"电子快门回读不一致: 要求 {shutter!r}, 实际 {shutter_readback!r}"
+            )
+        if str(shutter).strip().lower() != "global":
+            raise RuntimeError("仅相机现场入口要求 Global 快门")
+        # Shutter changes can reconfigure readout; enable metadata afterwards.
         info = camera.metadata_info() if hasattr(camera, "metadata_info") else {}
         info = camera.set_metadata_enabled(True)
         info_before = dict(camera.metadata_info()) if hasattr(camera, "metadata_info") else dict(info)
-        if not info_before.get("metadata_enabled_readback") or not info_before.get("metadata_timestamp_readback"):
+        if not _is_true(info_before.get("metadata_enabled_readback")) or not _is_true(
+            info_before.get("metadata_timestamp_readback")
+        ):
             raise RuntimeError("MetadataEnable/MetadataTimestamp 回读失败")
         if hasattr(camera, "set_roi"):
             roi = camera.set_roi(int(width), int(height), 0, 0)
@@ -88,7 +114,7 @@ def capture_camera_only(
         camera.set_frame_period(period_s)
         camera.reset_timing_session()
         camera.set_trigger_mode("continuous")
-        if save_h5_all:
+        if save_h5_all and not timing_only:
             h5 = h5py.File(h5_path, "w")
             dataset = h5.create_dataset(
                 "data", shape=(0, roi_h, roi_w), maxshape=(None, roi_h, roi_w),
@@ -121,7 +147,7 @@ def capture_camera_only(
                     "saved_index": None,
                     "filename": "",
                 }
-                if save_h5_all:
+                if save_h5_all and not timing_only:
                     if dataset is None:
                         raise RuntimeError("H5 dataset not initialized")
                     if img.shape != (roi_h, roi_w):
@@ -131,7 +157,7 @@ def capture_camera_only(
                     dataset[row] = img.astype(np.uint16, copy=False)
                     rec["saved_index"] = row
                     rec["filename"] = f"{h5_name}#row={row}"
-                else:
+                elif not timing_only:
                     if len(samples) < max(0, int(sample_count)) and (
                         i == 0 or (i % max(1, n_frames // max(1, int(sample_count))) == 0)
                     ):
@@ -148,7 +174,7 @@ def capture_camera_only(
             h5.attrs["camera_metadata"] = json.dumps(info_before, ensure_ascii=False)
             h5.close()
             h5 = None
-        if not save_h5_all:
+        if not timing_only and not save_h5_all:
             with h5py.File(h5_path, "w") as f:
                 d = f.create_dataset(
                     "data", shape=(len(samples), roi_h, roi_w),
@@ -176,35 +202,48 @@ def capture_camera_only(
         except Exception as exc:
             errors.append(f"stop_acquisition: {exc}")
         tick_intervals = []
+        continuity_violations = []
         for a, b in zip(records, records[1:]):
-            if a.get("camera_timestamp_frequency"):
-                tick_intervals.append(
-                    (b["camera_timestamp_ticks"] - a["camera_timestamp_ticks"])
-                    / a["camera_timestamp_frequency"]
-                )
+            if not a.get("camera_timestamp_frequency") or a.get("segment") != b.get("segment"):
+                continue
+            dt = (b["camera_timestamp_ticks"] - a["camera_timestamp_ticks"]) / a[
+                "camera_timestamp_frequency"
+            ]
+            tick_intervals.append(dt)
+            if dt <= 0 or dt > 1.5 * period_s:
+                continuity_violations.append({
+                    "from_frame": a.get("frame_index"), "to_frame": b.get("frame_index"),
+                    "interval_s": dt, "expected_s": period_s,
+                })
         valid = [r for r in records if r.get("frame_valid")]
         gaps = [r for r in records if r.get("dropped_frame_flag")]
+        completed = len(records) == n_frames
+        if not completed:
+            errors.append(f"capture_incomplete:{len(records)}/{n_frames}")
         actual_period = None
         try:
             actual_period = float(camera.get_frame_period())
         except Exception:
             pass
         config = {
-            "software_version": "1.4.35",
+            "software_version": "1.4.36",
             "sync_mode": "camera_timestamp",
             "field_test_entry": "camera_only_no_xps_no_motion",
             "requested": {
                 "frames": n_frames, "period_ms": period_ms,
                 "exposure_ms": exposure_ms, "width": width, "height": height,
                 "save_h5_all": bool(save_h5_all), "sample_count": int(sample_count),
+                "timing_only": bool(timing_only), "shutter": shutter,
             },
             "roi_returned": roi,
             "camera_info_before": info_before,
             "camera_info_after": info_after,
             "actual_frame_period_s": actual_period,
+            "actual_shutter_mode": shutter_readback,
             "image_shape": image_shape,
             "elapsed_capture_s": elapsed,
             "h5_file": h5_name,
+            "continuity_violations": continuity_violations,
             "errors": errors,
         }
         try:
@@ -218,21 +257,29 @@ def capture_camera_only(
             errors.append(f"sync_write: {exc}")
             report = {"mode": "camera_timestamp", "errors": list(errors)}
         summary = {
-            "schema": "camera_only_field_capture_v1",
+            "schema": "camera_only_field_capture_v2",
             "out_dir": str(out.resolve()),
             "requested_frames": n_frames,
             "received_frames": len(records),
+            "completed": completed,
+            "timing_only": bool(timing_only),
+            "shutter_mode": shutter_readback,
             "saved_frames": sum(1 for r in records if r.get("saved_index") is not None),
+            "all_requested_frames_saved": bool(save_h5_all) and sum(
+                1 for r in records if r.get("saved_index") is not None
+            ) == n_frames,
             "timestamp_valid_frames": len(valid),
             "drop_flags": len(gaps),
             "period_actual_s": actual_period,
             "tick_interval_s": _stat(tick_intervals),
+            "continuity_violations": continuity_violations,
+            "timestamp_continuity_ok": (not continuity_violations) and len(records) > 1,
             "elapsed_capture_s": elapsed,
             "achieved_fps": (len(records) / elapsed) if elapsed > 0 else None,
             "h5_file": h5_name,
             "errors": errors,
             "sync_report": report,
-            "safety": "camera only; no XPS/latch/motion/laser/shutter configured",
+            "safety": "camera only; no XPS/latch/motion/laser/external shutter configured",
         }
         (out / "capture_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -257,6 +304,10 @@ def main(argv=None) -> int:
     ap.add_argument("--serial", default=None, help="camera serial (optional)")
     ap.add_argument("--save-h5-all", action="store_true",
                     help="save all frames to HDF5 (check disk space first)")
+    ap.add_argument("--timing-only", action="store_true",
+                    help="no image/H5 saving; verify timestamp continuity only")
+    ap.add_argument("--shutter", default="global", choices=["global"],
+                    help="electronic shutter mode (Global verified by readback)")
     ap.add_argument("--sample-count", type=int, default=20)
     ap.add_argument("--cooling", action="store_true", help="enable sensor cooling (default off)")
     args = ap.parse_args(argv)
@@ -273,6 +324,7 @@ def main(argv=None) -> int:
             camera, args.out, frames=args.frames, period_ms=args.period_ms,
             exposure_ms=args.exposure_ms, width=args.width, height=args.height,
             save_h5_all=args.save_h5_all, sample_count=args.sample_count,
+            timing_only=args.timing_only, shutter=args.shutter,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if not result.get("errors") else 2

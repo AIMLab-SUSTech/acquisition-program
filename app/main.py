@@ -772,6 +772,12 @@ class FlyScanWorker(QThread):
         self.accel_mm_s2 = float(accel_mm_s2 or 0.0)
         self.guard_mm = float(guard_mm or 0.0)
         self._prev_accel = None
+        self._uniform_params_touched = False
+        self._uniform_restore_error = ""
+        self._restore_failed = False
+        self._restore_error = ""
+        self._applied_speed_mm_s = None
+        self._applied_accel_mm_s2 = None
         self.frame_meta: list[dict] = []
         self.turn_events: list[dict] = []
         self.camera = camera
@@ -923,34 +929,177 @@ class FlyScanWorker(QThread):
         timing = getattr(self.camera, "last_timing", None)
         return dict(timing) if isinstance(timing, dict) else None
 
+    @staticmethod
+    def _motion_param_close(actual, target):
+        try:
+            a, t = float(actual), float(target)
+        except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(a) and math.isfinite(t)):
+            return False
+        return abs(a - t) <= max(1e-6, abs(t) * 1e-3)
+
+    def _mark_motion_untrusted(self, reason):
+        try:
+            marker = getattr(self.motion, "mark_motion_params_untrusted", None)
+            if callable(marker):
+                marker(reason)
+            else:
+                setattr(self.motion, "_acq_motion_params_untrusted", True)
+                setattr(self.motion, "_acq_motion_params_error", str(reason))
+        except Exception:
+            pass
+
+    def _read_exact_velocity(self):
+        getter = getattr(self.motion, "axis_velocity", None)
+        if not callable(getter):
+            raise RuntimeError("位移台缺少 axis_velocity 读取接口")
+        try:
+            value = getter(self.fly_axis)
+        except Exception as exc:
+            raise RuntimeError(f"读取当前飞扫速度失败: {exc}") from exc
+        if value is None:
+            raise RuntimeError("读取当前飞扫速度失败: 空值")
+        value = float(value)
+        if not math.isfinite(value):
+            raise RuntimeError("读取当前飞扫速度失败: 非有限值")
+        return value
+
+    def _read_exact_accel(self):
+        getter = getattr(self.motion, "axis_accel_exact", None)
+        if not callable(getter):
+            raise RuntimeError("位移台缺少 axis_accel_exact 严格回读接口")
+        try:
+            value = getter(self.fly_axis)
+        except Exception as exc:
+            raise RuntimeError(f"读取当前飞扫加速度失败: {exc}") from exc
+        if value is None:
+            raise RuntimeError("读取当前飞扫加速度失败: 空值")
+        value = float(value)
+        if not math.isfinite(value):
+            raise RuntimeError("读取当前飞扫加速度失败: 非有限值")
+        return value
+
+    def _apply_uniform_motion_params(self):
+        """Strict set+readback for uniform mode; rollback on any failure."""
+        self._uniform_restore_error = ""
+        set_v = getattr(self.motion, "set_axis_velocity", None)
+        set_a = getattr(self.motion, "set_axis_acceleration", None)
+        if not callable(set_v) or not callable(set_a):
+            raise RuntimeError("位移台缺少速度/加速度写入接口，匀速保护模式禁止启动")
+        if self._prev_velocity is None or self._prev_accel is None:
+            raise RuntimeError("未取得飞扫前速度/加速度，禁止启动匀速保护模式")
+        if not (math.isfinite(self.speed_mm_s) and math.isfinite(self.accel_mm_s2)):
+            raise RuntimeError("飞扫速度/加速度不是有限值")
+        if self.speed_mm_s <= 0 or self.accel_mm_s2 <= 0:
+            raise RuntimeError("飞扫速度/加速度必须 > 0")
+        self._uniform_params_touched = True
+        try:
+            ret = set_v(self.fly_axis, self.speed_mm_s)
+            if ret is False:
+                raise RuntimeError("设置速度返回 False")
+            actual_v = self._read_exact_velocity()
+            if not self._motion_param_close(actual_v, self.speed_mm_s):
+                raise RuntimeError(
+                    f"速度回读不一致: 目标 {self.speed_mm_s:g}, 实际 {actual_v:g}"
+                )
+            ret = set_a(self.fly_axis, self.accel_mm_s2)
+            if ret is False:
+                raise RuntimeError("设置加速度返回 False")
+            actual_a = self._read_exact_accel()
+            if not self._motion_param_close(actual_a, self.accel_mm_s2):
+                raise RuntimeError(
+                    f"加速度回读不一致: 目标 {self.accel_mm_s2:g}, 实际 {actual_a:g}"
+                )
+            self._applied_speed_mm_s = actual_v
+            self._applied_accel_mm_s2 = actual_a
+            return True
+        except Exception as exc:
+            rollback_errors = self._rollback_uniform_params()
+            message = f"设置飞扫运动参数失败，禁止开始扫描: {exc}"
+            if rollback_errors:
+                message += f"；回滚失败: {'; '.join(rollback_errors)}"
+                self._uniform_restore_error = message
+                self._mark_motion_untrusted(message)
+                self.log_signal.emit(message, "error")
+            else:
+                message += "；已恢复扫描前参数"
+                self._uniform_params_touched = False
+                self.log_signal.emit(message, "warning")
+            raise RuntimeError(message) from exc
+
+    def _rollback_uniform_params(self):
+        errors = []
+        for label, setter_name, target, reader in (
+            ("速度", "set_axis_velocity", self._prev_velocity, self._read_exact_velocity),
+            ("加速度", "set_axis_acceleration", self._prev_accel, self._read_exact_accel),
+        ):
+            if target is None:
+                errors.append(f"{label}原值缺失")
+                continue
+            setter = getattr(self.motion, setter_name, None)
+            if not callable(setter):
+                errors.append(f"{label}写入接口缺失")
+                continue
+            try:
+                ret = setter(self.fly_axis, float(target))
+                if ret is False:
+                    raise RuntimeError("返回 False")
+                actual = reader()
+                if not self._motion_param_close(actual, target):
+                    raise RuntimeError(
+                        f"回滚回读不一致: 目标 {float(target):g}, 实际 {actual:g}"
+                    )
+            except Exception as exc:
+                errors.append(f"{label}: {exc}")
+        return errors
+
     def _apply_fly_speed(self):
+        if self.uniform_mode:
+            return self._apply_uniform_motion_params()
         if hasattr(self.motion, "set_axis_velocity"):
             try:
                 self.motion.set_axis_velocity(self.fly_axis, self.speed_mm_s)
             except Exception as e:
                 self.log_signal.emit(f"设置飞扫速度失败: {e}", "warning")
-        if self.uniform_mode and self.accel_mm_s2 > 0:
-            setter = getattr(self.motion, "set_axis_acceleration", None)
-            if setter is not None:
-                try:
-                    setter(self.fly_axis, self.accel_mm_s2)
-                except Exception as e:
-                    self.log_signal.emit(f"设置飞扫加速度失败: {e}", "warning")
 
     def _restore_fly_speed(self):
-        """飞扫结束把该轴速度/加速度恢复为扫描前的值，避免影响后续逐点扫描。"""
+        """恢复扫描前参数；匀速模式必须严格回读，失败时显式阻断后续自动运动。"""
+        self._restore_failed = False
+        self._restore_error = ""
+        if self.uniform_mode:
+            if not getattr(self, "_uniform_params_touched", False):
+                return True
+            errors = []
+            if self._prev_velocity is None or self._prev_accel is None:
+                errors.append("扫描前速度/加速度原值缺失")
+            else:
+                errors.extend(self._rollback_uniform_params())
+            if errors:
+                message = "飞扫结束后恢复速度/加速度失败: " + "; ".join(errors)
+                self._restore_failed = True
+                self._restore_error = message
+                self._mark_motion_untrusted(message)
+                self.log_signal.emit(
+                    message + "；已阻止下一次自动运动，请核对控制器参数后重新连接/重启",
+                    "error",
+                )
+                return False
+            self._uniform_params_touched = False
+            return True
         if self._prev_velocity is not None and hasattr(self.motion, "set_axis_velocity"):
             try:
                 self.motion.set_axis_velocity(self.fly_axis, self._prev_velocity)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log_signal.emit(f"恢复飞扫速度失败: {exc}", "warning")
         if self._prev_accel is not None:
             setter = getattr(self.motion, "set_axis_acceleration", None)
-            if setter is not None:
+            if callable(setter):
                 try:
                     setter(self.fly_axis, self._prev_accel)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.log_signal.emit(f"恢复飞扫加速度失败: {exc}", "warning")
+        return True
 
     def _abort_fly_axis(self):
         if hasattr(self.motion, "abort_axis"):
@@ -991,25 +1140,21 @@ class FlyScanWorker(QThread):
                 self._y_axis: float(self.motion.get_position(self._y_axis)),
             }
             origin = (0.0, 0.0)
-            # 记录扫描前该轴速度，扫描结束后恢复，避免影响逐点扫描
-            getter = getattr(self.motion, "axis_velocity", None)
-            if getter is not None:
-                try:
-                    self._prev_velocity = getter(self.fly_axis)
-                except Exception:
-                    self._prev_velocity = None
+            # 记录扫描前速度/加速度；匀速模式必须严格读回，否则禁止启动。
             if self.uniform_mode:
-                agetter = getattr(self.motion, "axis_accel", None)
-                if agetter is not None:
+                self._prev_velocity = self._read_exact_velocity()
+                self._prev_accel = self._read_exact_accel()
+                if not (math.isfinite(self.speed_mm_s) and self.speed_mm_s > 0):
+                    raise RuntimeError("匀速模式速度必须为有限正数")
+                if not (math.isfinite(self.accel_mm_s2) and self.accel_mm_s2 > 0):
+                    raise RuntimeError("匀速模式加速度必须为有限正数")
+            else:
+                getter = getattr(self.motion, "axis_velocity", None)
+                if getter is not None:
                     try:
-                        self._prev_accel = agetter(self.fly_axis)
+                        self._prev_velocity = getter(self.fly_axis)
                     except Exception:
-                        self._prev_accel = None
-                if self.accel_mm_s2 <= 0:
-                    try:
-                        self.accel_mm_s2 = float(self._prev_accel or 7.5)
-                    except Exception:
-                        self.accel_mm_s2 = 7.5
+                        self._prev_velocity = None
             axis_name = "X" if self.fly_axis == 0 else "Y"
             self.log_signal.emit(
                 f"飞行扫描开始：{axis_name} 轴 {self.speed_mm_s:g} mm/s，"
@@ -1130,6 +1275,11 @@ class FlyScanWorker(QThread):
                     "warning",
                 )
 
+            # 匀速保护模式在进入任何行运动前设置并回读速度/加速度；
+            # 失败则不启动运动（定位/扫描均未开始）。
+            if self.uniform_mode:
+                self._apply_fly_speed()
+
             line_events = []
             self._phase("line_loop_start")
             for line in range(n_lines):
@@ -1149,7 +1299,8 @@ class FlyScanWorker(QThread):
                     self._move_logical(cross, start)
                     self._wait_target(cross, start)
 
-                self._apply_fly_speed()
+                if not self.uniform_mode:
+                    self._apply_fly_speed()
                 # 连续采集模式下相机一直在出图，行开始时先清掉定位期间积压的帧，
                 # 再启动飞扫轴运动；逐帧位置直接读取位移台坐标。
                 self.camera.flush_image_queue()
@@ -1316,7 +1467,14 @@ class FlyScanWorker(QThread):
             message = str(exc)
         finally:
             self._abort_fly_axis()
-            self._restore_fly_speed()
+            restored = self._restore_fly_speed()
+            if self.uniform_mode and not restored:
+                success = False
+                restore_msg = self._restore_error or "速度/加速度恢复失败"
+                message = (
+                    f"{message}；{restore_msg}" if message else restore_msg
+                )
+                self._mark_motion_untrusted(restore_msg)
             if self._trace is not None:
                 try:
                     self.trace_data = self._trace.stop()
@@ -4419,6 +4577,13 @@ class LogicWindow(ModernUI):
         
         if not self.motion:
             self.log_error("电机未初始化")
+            return
+        if getattr(self.motion, "_acq_motion_params_untrusted", False):
+            reason = getattr(self.motion, "_acq_motion_params_error", "") or "参数恢复失败"
+            self.log_error(
+                f"上次飞扫速度/加速度恢复未通过，禁止开始新的自动运动：{reason}；"
+                "请核对控制器参数并重新连接/重启采集程序"
+            )
             return
 
         self.btn_cap.setEnabled(False)  # 锁定按钮

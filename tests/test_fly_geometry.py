@@ -16,6 +16,70 @@ from fly_geometry import (
 )
 
 
+def bind_motion_methods(w):
+    for name in (
+        "_motion_param_close", "_mark_motion_untrusted",
+        "_read_exact_velocity", "_read_exact_accel",
+        "_apply_uniform_motion_params", "_rollback_uniform_params",
+        "_apply_fly_speed", "_restore_fly_speed",
+    ):
+        fn = getattr(main.FlyScanWorker, name)
+        if name == "_motion_param_close":
+            setattr(w, name, fn)  # staticmethod: no self binding
+        else:
+            setattr(w, name, types.MethodType(fn, w))
+    return w
+
+
+def worker_stub(motion, **over):
+    w = types.SimpleNamespace(
+        motion=motion, fly_axis=1, speed_mm_s=50.0,
+        uniform_mode=True, accel_mm_s2=450.0,
+        _prev_velocity=2.5, _prev_accel=600.0,
+        _uniform_params_touched=False, _uniform_restore_error="",
+        _restore_failed=False, _restore_error="",
+        _applied_speed_mm_s=None, _applied_accel_mm_s2=None,
+        log_signal=types.SimpleNamespace(emit=lambda *a: None),
+    )
+    w.__dict__.update(over)
+    return bind_motion_methods(w)
+
+
+class FakeMotion:
+    def __init__(self, velocity=2.5, accel=600.0):
+        self.velocity = velocity
+        self.accel = accel
+        self.calls = []
+        self.untrusted = False
+        self.untrusted_reason = ""
+
+    def axis_velocity(self, axis):
+        return self.velocity
+
+    def axis_accel_exact(self, axis):
+        return self.accel
+
+    def axis_accel(self, axis):
+        return self.accel
+
+    def axis_limits(self, axis):
+        return (0.0, 100.0)
+
+    def set_axis_velocity(self, axis, value):
+        self.calls.append(("vel", value))
+        self.velocity = value
+        return True
+
+    def set_axis_acceleration(self, axis, value):
+        self.calls.append(("acc", value))
+        self.accel = value
+        return True
+
+    def mark_motion_params_untrusted(self, reason):
+        self.untrusted = True
+        self.untrusted_reason = str(reason)
+
+
 class FlyGeometryTests(unittest.TestCase):
     def test_uniform_fast_travel_guard_and_timing(self):
         g = uniform_fast_geometry(5.0, 50.0, 450.0, 0.1)
@@ -69,93 +133,219 @@ class FlyGeometryTests(unittest.TestCase):
         self.assertFalse(check_axis_travel(1.0, -0.1, 0.0, 10.0)[0])
 
     def test_speed_apply_and_restore_calls_both_parameters(self):
-        calls = []
-        class FakeMotion:
-            def set_axis_velocity(self, axis, value):
-                calls.append(("vel", axis, value))
-            def set_axis_acceleration(self, axis, value):
-                calls.append(("acc", axis, value))
-        w = types.SimpleNamespace(
-            motion=FakeMotion(), fly_axis=1, speed_mm_s=50.0,
-            uniform_mode=True, accel_mm_s2=450.0,
-            _prev_velocity=2.5, _prev_accel=600.0,
-            log_signal=types.SimpleNamespace(emit=lambda *a: None),
-        )
-        w._apply_fly_speed = types.MethodType(main.FlyScanWorker._apply_fly_speed, w)
-        w._restore_fly_speed = types.MethodType(main.FlyScanWorker._restore_fly_speed, w)
+        m = FakeMotion()
+        w = worker_stub(m)
         w._apply_fly_speed()
-        self.assertEqual(calls, [("vel", 1, 50.0), ("acc", 1, 450.0)])
-        calls.clear()
-        w._restore_fly_speed()
-        self.assertEqual(calls, [("vel", 1, 2.5), ("acc", 1, 600.0)])
+        self.assertEqual(m.calls, [("vel", 50.0), ("acc", 450.0)])
+        self.assertTrue(w._uniform_params_touched)
+        m.calls.clear()
+        self.assertTrue(w._restore_fly_speed())
+        self.assertEqual(m.calls, [("vel", 2.5), ("acc", 600.0)])
+        self.assertFalse(w._restore_failed)
 
-    def test_restore_attempts_acceleration_even_if_velocity_fails(self):
-        calls = []
-        class FakeMotion:
+    def test_apply_rolls_back_when_speed_setter_returns_false(self):
+        class FailSpeed(FakeMotion):
             def set_axis_velocity(self, axis, value):
-                calls.append(("vel", value))
+                self.calls.append(("vel", value))
+                if value == 50.0:
+                    return False
+                self.velocity = value
+                return True
+        m = FailSpeed()
+        w = worker_stub(m)
+        with self.assertRaises(RuntimeError) as cm:
+            w._apply_fly_speed()
+        self.assertIn("设置速度返回 False", str(cm.exception))
+        self.assertIn(("vel", 2.5), m.calls)
+        self.assertIn(("acc", 600.0), m.calls)
+        self.assertEqual(m.velocity, 2.5)
+        self.assertEqual(m.accel, 600.0)
+        self.assertFalse(w._uniform_params_touched)
+        self.assertFalse(m.untrusted)
+
+    def test_apply_rolls_back_on_velocity_clamp_and_accel_failure(self):
+        class ClampSpeed(FakeMotion):
+            def set_axis_velocity(self, axis, value):
+                self.calls.append(("vel", value))
+                self.velocity = 49.9 if value == 50.0 else value
+                return True
+        m = ClampSpeed()
+        w = worker_stub(m)
+        with self.assertRaises(RuntimeError) as cm:
+            w._apply_fly_speed()
+        self.assertIn("速度回读不一致", str(cm.exception))
+        self.assertIn(("vel", 2.5), m.calls)
+        self.assertEqual(m.velocity, 2.5)
+
+        class FailAccel(FakeMotion):
+            def set_axis_acceleration(self, axis, value):
+                self.calls.append(("acc", value))
+                if value == 450.0:
+                    return False
+                self.accel = value
+                return True
+        m2 = FailAccel()
+        w2 = worker_stub(m2)
+        with self.assertRaises(RuntimeError) as cm2:
+            w2._apply_fly_speed()
+        self.assertIn("设置加速度返回 False", str(cm2.exception))
+        self.assertEqual(m2.velocity, 2.5)
+        self.assertEqual(m2.accel, 600.0)
+        self.assertIn(("vel", 2.5), m2.calls)
+        self.assertIn(("acc", 600.0), m2.calls)
+
+        class ClampAccel(FakeMotion):
+            def set_axis_acceleration(self, axis, value):
+                self.calls.append(("acc", value))
+                self.accel = 400.0 if value == 450.0 else value
+                return True
+        m3 = ClampAccel()
+        w3 = worker_stub(m3)
+        with self.assertRaises(RuntimeError) as cm3:
+            w3._apply_fly_speed()
+        self.assertIn("加速度回读不一致", str(cm3.exception))
+        self.assertEqual(m3.accel, 600.0)
+
+    def test_apply_rejects_missing_old_values_setter_or_readback(self):
+        m = FakeMotion(velocity=2.5, accel=600.0)
+        w = worker_stub(m, _prev_velocity=None)
+        with self.assertRaises(RuntimeError):
+            w._apply_fly_speed()
+        self.assertEqual(m.calls, [])
+
+        class NoSetter(FakeMotion):
+            set_axis_velocity = None
+        w2 = worker_stub(NoSetter())
+        with self.assertRaises(RuntimeError):
+            w2._apply_fly_speed()
+
+        class NoAccelRead(FakeMotion):
+            def axis_accel_exact(self, axis):
+                return None
+        m3 = NoAccelRead()
+        w3 = worker_stub(m3)
+        with self.assertRaises(RuntimeError) as cm:
+            w3._apply_fly_speed()
+        self.assertIn("读取当前飞扫加速度失败", str(cm.exception))
+        self.assertEqual(m3.velocity, 2.5)
+
+        class NoInitialRead(FakeMotion):
+            def axis_velocity(self, axis):
+                raise RuntimeError("read failed")
+        w4 = worker_stub(NoInitialRead())
+        with self.assertRaises(RuntimeError) as cm4:
+            w4._read_exact_velocity()
+        self.assertIn("读取当前飞扫速度失败", str(cm4.exception))
+
+    def test_restore_failure_is_explicit_and_marks_motion_untrusted(self):
+        class FailRestore(FakeMotion):
+            def set_axis_velocity(self, axis, value):
+                self.calls.append(("vel", value))
                 if value == 2.5:
                     raise RuntimeError("velocity restore failed")
-            def set_axis_acceleration(self, axis, value):
-                calls.append(("acc", value))
-        w = types.SimpleNamespace(
-            motion=FakeMotion(), fly_axis=0,
-            uniform_mode=True, _prev_velocity=2.5, _prev_accel=10.0,
-            log_signal=types.SimpleNamespace(emit=lambda *a: None),
-        )
-        w._restore_fly_speed = types.MethodType(main.FlyScanWorker._restore_fly_speed, w)
-        w._restore_fly_speed()
-        self.assertEqual(calls, [("vel", 2.5), ("acc", 10.0)])
+                self.velocity = value
+                return True
+        m = FailRestore()
+        w = worker_stub(m, _uniform_params_touched=True)
+        self.assertFalse(w._restore_fly_speed())
+        self.assertTrue(w._restore_failed)
+        self.assertIn("恢复速度/加速度失败", w._restore_error)
+        self.assertTrue(m.untrusted)
+        self.assertIn("恢复", m.untrusted_reason)
+        # Acceleration restore is still attempted after velocity failure.
+        self.assertIn(("vel", 2.5), m.calls)
+        self.assertIn(("acc", 600.0), m.calls)
 
-    def test_worker_exception_restores_speed_and_acceleration_in_finally(self):
+    def _run_uniform_worker_with_motion_failure(self, fail_restore=False):
         from PyQt6.QtCore import QCoreApplication
         app = QCoreApplication.instance() or QCoreApplication([])
-        calls = []
+        logs = []
 
         class Cam:
             def set_trigger_mode(self, mode):
-                raise RuntimeError("simulated camera failure")
+                pass
+            def set_ex_time(self, seconds):
+                pass
+            def get_frame_period(self):
+                return 0.0117
+            def flush_image_queue(self):
+                pass
+            def read_newest_image(self):
+                return None
 
-        class Mot:
+        class Mot(FakeMotion):
             def get_position(self, axis):
-                return 0.0
-            def axis_velocity(self, axis):
-                return 2.5
-            def axis_accel(self, axis):
-                return 450.0
-            def set_axis_velocity(self, axis, value):
-                calls.append(("vel", value))
-            def set_axis_acceleration(self, axis, value):
-                calls.append(("acc", value))
-            def abort_axis(self, axis):
-                calls.append(("abort", axis))
+                return 10.0
             def move_to(self, *a, **k):
-                calls.append(("move", a, k))
+                raise RuntimeError("simulated motion failure after parameter setup")
+            def abort_axis(self, axis):
+                self.calls.append(("abort", axis))
+            def set_axis_velocity(self, axis, value):
+                self.calls.append(("vel", value))
+                if (fail_restore and value == 2.5) or value == 50.0:
+                    if value == 50.0:
+                        self.velocity = value
+                        return True
+                    raise RuntimeError("simulated restore failure")
+                self.velocity = value
+                return True
 
+        m = Mot()
         w = main.FlyScanWorker(
-            camera=Cam(), motion=Mot(), scanner=None,
+            camera=Cam(), motion=m, scanner=types.SimpleNamespace(step=0.1),
             exposure_time_ms=0.4, crop_params=(4, 4, 0, 0),
             fly_axis=1, speed_mm_s=50, uniform_mode=True,
             fast_range_mm=1.0, slow_step_mm=0.1, slow_steps=1,
             accel_mm_s2=450.0, guard_mm=0.1,
         )
+        w.log_signal.connect(lambda msg, level: logs.append((level, msg)))
         w.run()
-        # Exception in camera setup still runs finally: abort + restore,
-        # including acceleration, before returning to origin.
-        self.assertIn(("abort", 1), calls)
-        self.assertIn(("vel", 2.5), calls)
-        self.assertIn(("acc", 450.0), calls)
-        self.assertTrue(w.is_running)
+        return w, m, logs
+
+    def test_worker_exception_after_apply_restores_speed_and_accel_in_finally(self):
+        w, m, _ = self._run_uniform_worker_with_motion_failure()
+        self.assertIn(("vel", 50.0), m.calls)
+        self.assertIn(("acc", 450.0), m.calls)
+        self.assertIn(("vel", 2.5), m.calls)
+        self.assertIn(("acc", 600.0), m.calls)
+        self.assertIn(("abort", 1), m.calls)
+        self.assertEqual(m.velocity, 2.5)
+        self.assertEqual(m.accel, 600.0)
+        self.assertFalse(w._restore_failed)
+
+    def test_worker_restore_failure_blocks_following_automatic_motion(self):
+        w, m, logs = self._run_uniform_worker_with_motion_failure(fail_restore=True)
+        self.assertTrue(w._restore_failed)
+        self.assertTrue(m.untrusted)
+        self.assertTrue(any(level == "error" and "恢复" in msg for level, msg in logs))
+        self.assertTrue(w._restore_error)
+
+    def test_start_scan_refuses_after_motion_parameter_restore_failure(self):
+        errors = []
+        w = types.SimpleNamespace(
+            _phase_mark=lambda name: None,
+            _stage_can_move=lambda: True,
+            confirm_directory=lambda: True,
+            camera=object(),
+            motion=types.SimpleNamespace(
+                _acq_motion_params_untrusted=True,
+                _acq_motion_params_error="加速度恢复失败",
+            ),
+            log_error=lambda msg: errors.append(msg),
+        )
+        main.LogicWindow.start_scan(w)
+        self.assertTrue(any("禁止开始新的自动运动" in e for e in errors))
+        self.assertTrue(any("加速度恢复失败" in e for e in errors))
 
     def test_nonuniform_mode_does_not_touch_acceleration(self):
         calls = []
-        class FakeMotion:
+        class FakeMotionNonUniform:
             def set_axis_velocity(self, axis, value):
                 calls.append(("vel", value))
             def set_axis_acceleration(self, axis, value):
                 calls.append(("acc", value))
         w = types.SimpleNamespace(
-            motion=FakeMotion(), fly_axis=0, speed_mm_s=2.5,
+            motion=FakeMotionNonUniform(), fly_axis=0, speed_mm_s=2.5,
             uniform_mode=False, accel_mm_s2=0.0,
             _prev_velocity=1.0, _prev_accel=None,
             log_signal=types.SimpleNamespace(emit=lambda *a: None),

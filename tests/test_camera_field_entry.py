@@ -37,6 +37,15 @@ class FakeCamera:
         self.metadata_enabled = bool(enabled)
         return self.metadata_info()
 
+    def shutter_mode(self):
+        return "Global"
+
+    def set_shutter_mode(self, mode):
+        if str(mode).lower() != "global":
+            raise ValueError("only Global supported")
+        self.shutter = "Global"
+        return "Global"
+
     def set_roi(self, width, height, off_x=0, off_y=0):
         return {"width": width, "height": height, "x0": 0, "y0": 0}
 
@@ -120,6 +129,34 @@ class CameraOnlyFieldEntryTests(unittest.TestCase):
                 self.assertEqual(f["data"].shape, (3, 2, 4))
             rows = list(csv.DictReader((out / "camera_frames.csv").open(encoding="utf-8")))
             self.assertEqual([r["saved_index"] for r in rows], ["0", "1", "2"])
+
+    def test_camera_only_timing_only_has_no_h5_and_reports_continuity(self):
+        with tempfile.TemporaryDirectory() as d:
+            cam = FakeCamera()
+            out = Path(d) / "timing"
+            summary = capture_camera_only(
+                cam, out, frames=4, width=4, height=2, timing_only=True,
+            )
+            self.assertTrue(summary["timing_only"])
+            self.assertEqual(summary["saved_frames"], 0)
+            self.assertIsNone(summary["h5_file"])
+            self.assertFalse((out / "samples.h5").exists())
+            self.assertTrue(summary["timestamp_continuity_ok"])
+            self.assertEqual(summary["shutter_mode"], "Global")
+            self.assertEqual(summary["errors"], [])
+
+    def test_camera_only_bad_shutter_fails_before_capture(self):
+        class RollingCamera(FakeCamera):
+            def set_shutter_mode(self, mode):
+                return "Rolling"
+            def shutter_mode(self):
+                return "Rolling"
+        with tempfile.TemporaryDirectory() as d:
+            cam = RollingCamera()
+            out = Path(d) / "bad_shutter"
+            with self.assertRaises(RuntimeError):
+                capture_camera_only(cam, out, frames=4, width=4, height=2, timing_only=True)
+            self.assertFalse((out / "capture_summary.json").exists())
 
     def test_camera_only_partial_failure_is_reported(self):
         with tempfile.TemporaryDirectory() as d:
