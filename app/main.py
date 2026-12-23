@@ -3274,16 +3274,45 @@ class LogicWindow(ModernUI):
             self.log_error(f"开光失败: {exc}")
 
     def laser_off(self):
+        """Attempt off and never report success for an unconfirmed state.
+
+        set_power(0) and laser_off() are independent safety steps: a failure
+        or timeout in power zeroing must not skip the off command.  The return
+        value is True only when laser_off() confirms the off state.
+        """
         if self.laser is None:
-            return
+            return False
+        power_error = None
+        off_error = None
+        power_ok = False
+        off_ok = False
         try:
-            # 先降到 0%，再关光
+            # 先降到 0%，但失败不能阻止后面的关光命令。
             self.laser.set_power(0)
-            ok = self.laser.laser_off()
+            power_ok = True
+        except Exception as exc:  # noqa: BLE001
+            power_error = str(exc)
+            self.log_error(f"激光功率归零失败: {exc}；继续尝试关光")
+        try:
+            off_ok = bool(self.laser.laser_off())
+        except Exception as exc:  # noqa: BLE001
+            off_error = str(exc)
+            self.log_error(f"关光命令失败: {exc}")
+        try:
             self.lbl_laser_status.setText(self._laser_status_text())
-            self.log_success("激光器已关光" if ok else "关光命令已发，状态未确认")
-        except Exception as exc:
-            self.log_error(f"关光失败: {exc}")
+        except Exception:
+            pass
+        if off_ok:
+            if power_error is not None:
+                self.log_warning(
+                    "激光器已确认关光，但功率归零命令异常；请检查驱动/串口"
+                )
+            else:
+                self.log_success("激光器已关光")
+            return True
+        detail = off_error or power_error or "无确认反馈"
+        self.log_error(f"关光状态未确认（{detail}），禁止视为已关光")
+        return False
 
     def query_laser_error(self):
         if self.laser is None:

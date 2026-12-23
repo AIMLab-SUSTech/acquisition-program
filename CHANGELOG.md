@@ -1,5 +1,15 @@
 # 变更记录
 
+## v1.4.41（开发修正，未部署）
+
+- LogicWindow.laser_off 将 set_power(0) 与 laser_off() 独立尝试；
+  set_power(0) 异常不再跳过 laser_off，未确认关光不再写成功日志，
+  返回 False；功率归零异常但关光确认时写警告并返回 True。
+- LaserController.laser_off 在发送关光前清除缓存的 "off" 状态，
+  避免旧状态被当作本次确认。
+- 新增 	ests/test_laser_off.py 覆盖异常注入、未确认和驱动旧状态。
+- 本版仅源码开发/离线测试，未构建或部署到运行目录；真实光闸、
+  硬件联锁和激光器确认仍待现场。
 ## v1.4.40
 
 - 修正仅相机入口 ROI 回读校验：按 Andor set_roi 的中心相对偏移语义

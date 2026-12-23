@@ -185,6 +185,8 @@ class LaserController:
         return self.state == "on"
 
     def laser_off(self, verify: bool = True) -> bool:
+        # Do not accept a stale cached "off" state as fresh confirmation.
+        self.state = "unknown"
         self._send(bytes.fromhex("55 AA 01 02 01 B0 4C 0D"), wait_s=0.6)
         if verify:
             time.sleep(0.2)
