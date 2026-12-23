@@ -14,7 +14,7 @@ APP_DIR = Path(__file__).resolve().parents[1] / "app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-from tools.camera_timestamp_field_test import capture_camera_only
+from tools.camera_timestamp_field_test import capture_camera_only, exit_code_for_result
 
 
 class FakeCamera:
@@ -24,13 +24,16 @@ class FakeCamera:
         self.last_timing = None
         self.i = 0
         self.stopped = False
+        self.exposure = 0.01
+        self.period = 0.01173
 
     def metadata_info(self):
         return {
             "metadata_enabled_readback": self.metadata_enabled,
             "metadata_timestamp_readback": self.metadata_enabled,
             "timestamp_clock_frequency_hz": 40_000_000,
-            "frame_period_actual_s": 0.01173,
+            "frame_period_actual_s": self.period,
+            "exposure_time_readback_s": self.exposure,
         }
 
     def set_metadata_enabled(self, enabled):
@@ -55,7 +58,6 @@ class FakeCamera:
     def set_frame_period(self, s):
         self.period = s
         return s
-
     def reset_timing_session(self):
         self.i = 0
 
@@ -63,7 +65,7 @@ class FakeCamera:
         self.mode = mode
 
     def get_frame_period(self):
-        return 0.01173
+        return self.period
 
     def stop_acquisition(self):
         self.stopped = True
@@ -78,7 +80,7 @@ class FakeCamera:
             "camera_timestamp_ticks": (1 << 63) + i * 469000,
             "camera_timestamp_frequency": 40_000_000.0,
             "host_perf_counter_ns": 1_000_000_000 + i * 11_730_000,
-            "exposure_time_actual_s": 0.0004,
+            "exposure_time_actual_s": self.exposure,
             "frame_valid": True,
             "dropped_frame_flag": False,
             "segment": 0,
@@ -103,6 +105,10 @@ class CameraOnlyFieldEntryTests(unittest.TestCase):
             with h5py.File(out / "samples.h5", "r") as f:
                 self.assertEqual(f["data"].shape, (2, 2, 4))
                 self.assertEqual(f["camera_timestamp_ticks"].dtype, np.uint64)
+                configured = json.loads(f.attrs["camera_metadata"])
+                initial = json.loads(f.attrs["camera_metadata_initial"])
+                self.assertAlmostEqual(configured["exposure_time_readback_s"], 0.0004)
+                self.assertAlmostEqual(initial["exposure_time_readback_s"], 0.01)
             rows = list(csv.DictReader((out / "camera_frames.csv").open(encoding="utf-8")))
             self.assertEqual(len(rows), 5)
             self.assertEqual(rows[0]["camera_timestamp_ticks"], str((1 << 63)))
@@ -127,6 +133,11 @@ class CameraOnlyFieldEntryTests(unittest.TestCase):
             self.assertEqual(summary["saved_frames"], 3)
             with h5py.File(out / "camera_only_test.h5", "r") as f:
                 self.assertEqual(f["data"].shape, (3, 2, 4))
+                configured = json.loads(f.attrs["camera_metadata"])
+                initial = json.loads(f.attrs["camera_metadata_initial"])
+                self.assertAlmostEqual(configured["exposure_time_readback_s"], 0.0004)
+                self.assertAlmostEqual(initial["exposure_time_readback_s"], 0.01)
+            self.assertTrue(summary["validation_passed"])
             rows = list(csv.DictReader((out / "camera_frames.csv").open(encoding="utf-8")))
             self.assertEqual([r["saved_index"] for r in rows], ["0", "1", "2"])
 
@@ -144,6 +155,25 @@ class CameraOnlyFieldEntryTests(unittest.TestCase):
             self.assertTrue(summary["timestamp_continuity_ok"])
             self.assertEqual(summary["shutter_mode"], "Global")
             self.assertEqual(summary["errors"], [])
+            self.assertTrue(summary["validation_passed"])
+
+    def test_duplicate_timestamp_is_validation_failure_not_success(self):
+        class DupCamera(FakeCamera):
+            def read_newest_image(self):
+                img = super().read_newest_image()
+                if self.i == 2:
+                    self.last_timing["camera_timestamp_ticks"] -= 469000
+                return img
+        with tempfile.TemporaryDirectory() as d:
+            cam = DupCamera()
+            out = Path(d) / "dup"
+            summary = capture_camera_only(cam, out, frames=3, width=4, height=2)
+            self.assertTrue(summary["completed"])
+            self.assertFalse(summary["timestamp_continuity_ok"])
+            self.assertFalse(summary["validation_passed"])
+            self.assertIn("timestamp_continuity_ok", summary["validation_failures"])
+            self.assertEqual(summary["errors"], [])
+            self.assertEqual(exit_code_for_result(summary), 2)
 
     def test_camera_only_bad_shutter_fails_before_capture(self):
         class RollingCamera(FakeCamera):

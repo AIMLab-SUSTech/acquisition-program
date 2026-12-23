@@ -1,5 +1,21 @@
 # 变更记录
 
+## v1.4.38
+
+修正第四次复核发现的四项问题，并完善仅相机实机入口质量门。
+
+- 行号 0 → 空 → 1 等中间缺失不再跨行配对：只要范围内出现过 line/segment 元数据，
+  元数据丢失/变化都切断固定偏移信任，需匹配当前 line/segment 的独立锚点；
+  全程无行号的连续轨迹仍可用。segment 中间缺失同样切断。
+- H5 文件归属逐帧核对：显式 h5_path 缺失禁止回退默认文件；帧引用的文件名必须
+  与解析文件身份一致；支持显式 h5_path_map + migration evidence 记录路径迁移。
+  新增 h5_file_verified/h5_validation_status/export_ready；无图回放保留物理配对
+  与运动结果但标记文件未验证，正式导出需验证通过。
+- 仅相机入口在 ROI/曝光/周期/触发设置后重新回读 metadata 并校验曝光与周期；
+  初始/配置后/捕获后元数据分开保存，H5（全量与抽样路径）写入配置后元数据。
+- 新增 validation_checks/validation_failures/validation_passed 和失败退出码；
+  重复时间戳即使 errors 为空也 validation_passed=False、CLI 返回非 0，保留采满
+  与质量两个独立状态。
 ## v1.4.37
 
 修正第三次独立复核（P0 轴映射/软限位、P1 分段/保存索引/绑定/质量统计）。

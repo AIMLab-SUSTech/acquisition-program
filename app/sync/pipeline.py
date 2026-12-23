@@ -93,6 +93,21 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
         rec["exposure_time_actual_s"] = _f(rec.get("exposure_time_actual_s"))
         rec["h5_row_count"] = _i(raw.get("h5_row_count"))
         rec["h5_file_checked"] = raw.get("h5_file_checked")
+        rec["h5_expected_file"] = raw.get("h5_expected_file") or ""
+        rec["h5_resolved_file"] = raw.get("h5_resolved_file") or ""
+        hv_raw = raw.get("h5_file_verified")
+        if isinstance(hv_raw, bool):
+            rec["h5_file_verified"] = hv_raw
+        elif isinstance(hv_raw, str) and hv_raw.strip().lower() in {"true", "false"}:
+            rec["h5_file_verified"] = hv_raw.strip().lower() == "true"
+        elif hv_raw in (0, 1):
+            rec["h5_file_verified"] = bool(hv_raw)
+        else:
+            rec["h5_file_verified"] = None
+        rec["h5_validation_status"] = str(raw.get("h5_validation_status") or "")
+        rec["h5_path_migrated"] = bool(
+            _parse_bool_text(raw.get("h5_path_migrated"), False)
+        )
         rec["source_frame_interval_s"] = _f(raw.get("frame_interval_s"))
         nominal_raw = raw.get("nominal_period_s", raw.get("nominal_frame_period_s", raw.get("frame_period_s")))
         rec["nominal_period_s"] = _f(nominal_raw)
@@ -270,6 +285,9 @@ def annotate_frame_storage(frames: list[dict]) -> dict:
                     reasons.append("h5_row_out_of_range")
         if idx is not None and not filename:
             reasons.append("missing_original_filename")
+        h5_status = str(f.get("h5_validation_status") or "")
+        if f.get("h5_file_verified") is False and h5_status not in {"", "not_available"}:
+            reasons.append("h5_" + h5_status)
         f["storage_valid"] = not reasons
         f["storage_reason"] = ";".join(reasons)
         if reasons:
@@ -308,12 +326,17 @@ def annotate_frame_storage(frames: list[dict]) -> dict:
     for f in frames:
         f["reconstruction_valid"] = bool(f.get("storage_valid"))
         f["reconstruction_reason"] = f.get("storage_reason") or ""
+        f["export_ready"] = bool(
+            f.get("storage_valid") and f.get("h5_file_verified") is True
+        )
     return {
         "duplicate_saved_indices": sorted(set(duplicate_saved)),
         "duplicate_h5_rows": sorted(set(str(x) for x in duplicate_h5)),
         "missing_or_invalid_saved_frames": missing_or_invalid,
         "frames_unsaved": sum(1 for f in frames if f.get("saved_index") is None),
         "frames_reconstructable": sum(1 for f in frames if f.get("reconstruction_valid")),
+        "frames_h5_verified": sum(1 for f in frames if f.get("h5_file_verified") is True),
+        "frames_export_ready": sum(1 for f in frames if f.get("export_ready")),
     }
 
 
@@ -850,6 +873,14 @@ def build_frame_latch_map(
     pending_segment_change = False
     segment_unverified_rows = 0
     segment_changes = 0
+    scope_frames = []
+    if scope is not None:
+        scope_frames = [
+            f for f in frames
+            if scope["frame_start_index"] <= f.get("frame_index", -1) <= scope["frame_end_index"]
+        ]
+    has_line_metadata = any(f.get("line") is not None for f in scope_frames)
+    has_segment_metadata = any(str(f.get("segment") or "").strip() for f in scope_frames)
     extra_latch_indices = set()
     if delta is not None and scope is not None:
         expected_l = {
@@ -897,11 +928,11 @@ def build_frame_latch_map(
         cur_line = f.get("line")
         cur_segment = str(f.get("segment") or "")
         if has_prev_scope:
-            if (cur_line is not None and prev_line is not None and cur_line != prev_line):
+            if has_line_metadata and cur_line != prev_line:
                 trusted = False
                 pending_line_change = True
                 segment_changes += 1
-            if cur_segment and prev_segment and cur_segment != prev_segment:
+            if has_segment_metadata and cur_segment != prev_segment:
                 trusted = False
                 pending_segment_change = True
                 segment_changes += 1
@@ -1291,11 +1322,17 @@ def write_sync_outputs(
             m["reconstruction_reason"] = "not_paired"
         else:
             m["reconstruction_reason"] = "camera_frame_invalid"
+        m["h5_file_verified"] = f.get("h5_file_verified") if f else None
+        m["export_ready"] = bool(
+            m["reconstruction_valid"] and f and f.get("h5_file_verified") is True
+        )
     m_by_frame = {m["frame_index"]: m for m in mapping}
     for e in estimates:
         m = m_by_frame.get(e.get("frame_index"))
         e["reconstruction_valid"] = bool(m and m.get("reconstruction_valid"))
         e["reconstruction_reason"] = m.get("reconstruction_reason", "") if m else ""
+        e["h5_file_verified"] = m.get("h5_file_verified") if m else None
+        e["export_ready"] = bool(m and m.get("export_ready"))
 
     tick_all = [f for f in fr if f.get("camera_timestamp_ticks") is not None]
     gap_count = sum(1 for f in fr if f.get("dropped_frame_flag"))
@@ -1374,6 +1411,8 @@ def write_sync_outputs(
         "camera_frames_saved": sum(1 for f in fr if f.get("saved_index") is not None),
         "camera_frames_unsaved": sum(1 for f in fr if f.get("saved_index") is None),
         "camera_frames_reconstructable": storage_info.get("frames_reconstructable", 0),
+        "camera_frames_h5_verified": storage_info.get("frames_h5_verified", 0),
+        "camera_frames_export_ready": storage_info.get("frames_export_ready", 0),
         "camera_frames_storage_invalid": sum(
             1 for f in fr if f.get("saved_index") is not None and not f.get("storage_valid")
         ),
@@ -1419,8 +1458,10 @@ def write_sync_outputs(
         "host_perf_counter_ns", "exposure_time_actual_s", "frame_valid",
         "dropped_frame_flag", "status", "segment", "line", "direction",
         "nominal_period_s", "source_frame_interval_s", "h5_row",
+        "h5_expected_file", "h5_resolved_file", "h5_file_verified",
+        "h5_validation_status", "h5_path_migrated", "h5_row_count",
         "storage_valid", "storage_reason", "reconstruction_valid",
-        "reconstruction_reason",
+        "reconstruction_reason", "export_ready",
     ]
     _write_csv(out / "camera_frames.csv", fr, frame_fields)
     latch_fields = [
@@ -1435,6 +1476,7 @@ def write_sync_outputs(
         "pairing_basis", "match_valid", "raw_edge_state", "effective_edge",
         "edge_source", "line", "direction", "segment",
         "reconstruction_valid", "reconstruction_reason",
+        "h5_file_verified", "export_ready",
         "validity", "reason",
     ]
     _write_csv(out / "frame_position_map.csv", mapping, map_fields)
@@ -1444,7 +1486,8 @@ def write_sync_outputs(
         "end_x_mm", "end_y_mm", "vx_mm_s", "vy_mm_s", "ax_mm_s2", "ay_mm_s2",
         "displacement_x_mm", "displacement_y_mm", "calibration_latency_s",
         "edge", "method", "motion_valid",
-        "reconstruction_valid", "reconstruction_reason", "reason",
+        "reconstruction_valid", "reconstruction_reason",
+        "h5_file_verified", "export_ready", "reason",
     ]
     _write_csv(out / "motion_estimate.csv", estimates, est_fields)
     (out / "sync_quality_report.json").write_text(

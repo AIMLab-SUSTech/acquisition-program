@@ -25,6 +25,16 @@ if str(APP_DIR) not in sys.path:
 from sync.pipeline import write_sync_outputs
 
 
+def _float_or_none(v):
+    try:
+        if v is None or v == "":
+            return None
+        f = float(v)
+        return f if np.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _is_true(v):
     if isinstance(v, (bool, int)) and not isinstance(v, str):
         return int(v) == 1
@@ -82,8 +92,15 @@ def capture_camera_only(
     samples: list[tuple[int, np.ndarray]] = []
     h5 = None
     dataset = None
+    info_initial = None
     info_before = None
+    info_configured = None
+    configured_exposure_s = None
+    configured_period_s = None
     try:
+        info_initial = (
+            dict(camera.metadata_info()) if hasattr(camera, "metadata_info") else {}
+        )
         setter = getattr(camera, "set_shutter_mode", None)
         if not callable(setter):
             raise RuntimeError("相机不支持电子快门回读/切换，禁止开始仅相机验证")
@@ -114,6 +131,32 @@ def capture_camera_only(
         camera.set_frame_period(period_s)
         camera.reset_timing_session()
         camera.set_trigger_mode("continuous")
+        # Re-read after ROI/exposure/period/trigger setup.  The pre-setup
+        # metadata must never be written as if it were the configured state.
+        info_configured = (
+            dict(camera.metadata_info()) if hasattr(camera, "metadata_info") else {}
+        )
+        if not _is_true(info_configured.get("metadata_enabled_readback")) or not _is_true(
+            info_configured.get("metadata_timestamp_readback")
+        ):
+            raise RuntimeError("配置后 MetadataEnable/MetadataTimestamp 回读失败")
+        configured_exposure_s = _float_or_none(
+            info_configured.get("exposure_time_readback_s")
+        )
+        if configured_exposure_s is None:
+            raise RuntimeError("配置后缺少 ExposureTime 回读，禁止开始仅相机验证")
+        if abs(configured_exposure_s - exposure_s) > max(2e-6, exposure_s * 0.02):
+            raise RuntimeError(
+                f"配置后曝光回读不一致: 请求 {exposure_s:g} s, 回读 {configured_exposure_s:g} s"
+            )
+        try:
+            configured_period_s = float(camera.get_frame_period())
+        except Exception as exc:
+            raise RuntimeError(f"配置后帧周期读取失败: {exc}") from exc
+        if not (configured_period_s > 0 and abs(configured_period_s - period_s) <= max(1e-5, period_s * 0.01)):
+            raise RuntimeError(
+                f"配置后帧周期不一致: 请求 {period_s:g} s, 回读 {configured_period_s:g} s"
+            )
         if save_h5_all and not timing_only:
             h5 = h5py.File(h5_path, "w")
             dataset = h5.create_dataset(
@@ -171,7 +214,10 @@ def capture_camera_only(
                 break
         elapsed = time.perf_counter() - t_wall0
         if h5 is not None:
-            h5.attrs["camera_metadata"] = json.dumps(info_before, ensure_ascii=False)
+            h5.attrs["camera_metadata"] = json.dumps(info_configured, ensure_ascii=False)
+            h5.attrs["camera_metadata_initial"] = json.dumps(
+                info_initial or {}, ensure_ascii=False
+            )
             h5.close()
             h5 = None
         if not timing_only and not save_h5_all:
@@ -191,6 +237,10 @@ def capture_camera_only(
                 f.create_dataset("camera_timestamp_ticks", data=ticks)
                 f.create_dataset("frame_index", data=np.asarray([x[0] for x in samples], dtype=np.int64))
                 f.attrs["note"] = "sample-only; all frame timings are in camera_frames.csv"
+                f.attrs["camera_metadata"] = json.dumps(info_configured, ensure_ascii=False)
+                f.attrs["camera_metadata_initial"] = json.dumps(
+                    info_initial or {}, ensure_ascii=False
+                )
         # Actual readback after setup / capture must be explicit.
         try:
             info_after = camera.metadata_info()
@@ -226,7 +276,7 @@ def capture_camera_only(
         except Exception:
             pass
         config = {
-            "software_version": "1.4.37",
+            "software_version": "1.4.38",
             "sync_mode": "camera_timestamp",
             "field_test_entry": "camera_only_no_xps_no_motion",
             "requested": {
@@ -236,8 +286,12 @@ def capture_camera_only(
                 "timing_only": bool(timing_only), "shutter": shutter,
             },
             "roi_returned": roi,
+            "camera_info_initial": info_initial,
             "camera_info_before": info_before,
+            "camera_info_configured": info_configured,
             "camera_info_after": info_after,
+            "configured_exposure_readback_s": configured_exposure_s,
+            "configured_frame_period_s": configured_period_s,
             "actual_frame_period_s": actual_period,
             "actual_shutter_mode": shutter_readback,
             "image_shape": image_shape,
@@ -256,24 +310,51 @@ def capture_camera_only(
         except Exception as exc:
             errors.append(f"sync_write: {exc}")
             report = {"mode": "camera_timestamp", "errors": list(errors)}
+        timestamp_continuity_ok = (not continuity_violations) and len(records) > 1
+        h5_metadata_verified = True
+        if not timing_only:
+            h5_metadata_verified = bool(
+                h5_path is not None and h5_path.is_file()
+                and configured_exposure_s is not None
+            )
+            if not h5_metadata_verified:
+                errors.append("h5_metadata_not_verified")
+        saved_frames = sum(1 for r in records if r.get("saved_index") is not None)
+        all_saved_ok = True if not save_h5_all else (saved_frames == n_frames)
+        validation_checks = {
+            "capture_errors_clear": not errors,
+            "capture_complete": completed,
+            "timestamp_continuity_ok": timestamp_continuity_ok,
+            "no_drop_flags": len(gaps) == 0,
+            "timestamp_valid_all": len(valid) == len(records) and len(records) > 0,
+            "configuration_readback_ok": True,
+            "h5_metadata_verified": h5_metadata_verified,
+            "all_requested_frames_saved": all_saved_ok,
+        }
+        validation_failures = [k for k, ok in validation_checks.items() if not ok]
+        validation_passed = not validation_failures
         summary = {
-            "schema": "camera_only_field_capture_v2",
+            "schema": "camera_only_field_capture_v3",
             "out_dir": str(out.resolve()),
             "requested_frames": n_frames,
             "received_frames": len(records),
             "completed": completed,
             "timing_only": bool(timing_only),
             "shutter_mode": shutter_readback,
-            "saved_frames": sum(1 for r in records if r.get("saved_index") is not None),
-            "all_requested_frames_saved": bool(save_h5_all) and sum(
-                1 for r in records if r.get("saved_index") is not None
-            ) == n_frames,
+            "saved_frames": saved_frames,
+            "all_requested_frames_saved": bool(save_h5_all) and saved_frames == n_frames,
             "timestamp_valid_frames": len(valid),
             "drop_flags": len(gaps),
             "period_actual_s": actual_period,
+            "configured_period_s": configured_period_s,
+            "configured_exposure_readback_s": configured_exposure_s,
+            "h5_metadata_verified": h5_metadata_verified,
             "tick_interval_s": _stat(tick_intervals),
             "continuity_violations": continuity_violations,
-            "timestamp_continuity_ok": (not continuity_violations) and len(records) > 1,
+            "timestamp_continuity_ok": timestamp_continuity_ok,
+            "validation_checks": validation_checks,
+            "validation_failures": validation_failures,
+            "validation_passed": validation_passed,
             "elapsed_capture_s": elapsed,
             "achieved_fps": (len(records) / elapsed) if elapsed > 0 else None,
             "h5_file": h5_name,
@@ -291,6 +372,10 @@ def capture_camera_only(
                 h5.close()
             except Exception:
                 pass
+
+
+def exit_code_for_result(result) -> int:
+    return 0 if (result.get("validation_passed") and not result.get("errors")) else 2
 
 
 def main(argv=None) -> int:
@@ -327,7 +412,7 @@ def main(argv=None) -> int:
             timing_only=args.timing_only, shutter=args.shutter,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if not result.get("errors") else 2
+        return exit_code_for_result(result)
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

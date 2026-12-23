@@ -554,6 +554,52 @@ class SyncPipelineTests(unittest.TestCase):
             self.assertEqual(r["paired_frames"], 2)
             self.assertTrue(any("camera_duplicate_ticks" in e for e in r["errors"]))
 
+    def test_line_blank_between_lines_breaks_trust_but_all_blank_is_allowed(self):
+        cal = make_cal(edge="start", version="cal-test-v1",
+                       edge_derivation=make_derivation("start"))
+        with tempfile.TemporaryDirectory() as d:
+            frames = make_frames(3)
+            for f, line in zip(frames, (0, None, 1)):
+                f["line"] = line
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config=dict(RAW_IDENTITY),
+                frames=frames, latches=make_latches(3, edge="unknown"),
+                anchors=anchors_for(2), calibration=cal,
+            )
+            self.assertEqual(r["paired_frames"], 1)
+            rows = list(csv.DictReader(
+                (Path(d) / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertEqual(rows[1]["match_valid"], "False")
+            self.assertEqual(rows[1]["reason"], "untrusted_after_segment_change")
+            self.assertEqual(rows[2]["reason"], "anchor_missing_segment_evidence")
+        with tempfile.TemporaryDirectory() as d:
+            # Entire scope has no line metadata: a continuous leg is allowed.
+            frames = make_frames(3)
+            for f in frames:
+                f["line"] = None
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config=dict(RAW_IDENTITY),
+                frames=frames, latches=make_latches(3, edge="unknown"),
+                anchors=anchors_for(2), calibration=cal,
+            )
+            self.assertEqual(r["paired_frames"], 3)
+            self.assertEqual(r["errors"], [])
+
+    def test_segment_missing_in_middle_breaks_trust(self):
+        cal = make_cal(edge="start", version="cal-test-v1",
+                       edge_derivation=make_derivation("start"))
+        frames = make_frames(3)
+        for f, seg in zip(frames, ("line_0", "", "line_0")):
+            f["segment"] = seg
+        with tempfile.TemporaryDirectory() as d:
+            r = write_sync_outputs(
+                Path(d), mode="camera_timestamp_xps_latch", config=dict(RAW_IDENTITY),
+                frames=frames, latches=make_latches(3, edge="unknown"),
+                anchors=anchors_for(2), calibration=cal,
+            )
+            self.assertEqual(r["paired_frames"], 1)
+            self.assertTrue(any("segment_change_unverified" in e for e in r["errors"]))
+
     def test_true_positive_three_frames_three_latches(self):
         with tempfile.TemporaryDirectory() as d:
             frames = make_frames(3)

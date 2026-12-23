@@ -224,6 +224,96 @@ class SyncOfflineProcessTests(unittest.TestCase):
             self.assertTrue(manifest["h5_validation"]["checked"])
             self.assertEqual(manifest["h5_validation"]["row_count"], 2)
 
+    def test_explicit_missing_h5_does_not_fallback_to_default(self):
+        import h5py
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            with h5py.File(raw / "scandata.h5", "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype=np.uint16)
+            cfg = make_cfg(d)
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            data["h5_path"] = "explicit_missing.h5"
+            cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["paired_frames"], 3)  # no-image pairing preserved
+            self.assertEqual(report["camera_frames_reconstructable"], 0)
+            self.assertTrue(any("h5_explicit_path_missing" in e for e in report["errors"]))
+            manifest = json.loads((d / "out" / "offline_manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(manifest["h5_validation"]["explicit_h5_path_missing"])
+
+    def test_frame_referencing_other_h5_is_not_verified_from_default_file(self):
+        import h5py
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            with h5py.File(raw / "scandata.h5", "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype=np.uint16)
+            frames_path = raw / "camera_frames.csv"
+            with frames_path.open(encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+            rows[1]["filename"] = "other.h5#row=1"
+            with frames_path.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows(rows)
+            cfg = make_cfg(d)
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["paired_frames"], 3)
+            self.assertEqual(report["camera_frames_reconstructable"], 2)
+            self.assertTrue(any("h5_file_missing:other.h5" in e for e in report["errors"]))
+            map_rows = list(csv.DictReader(
+                (d / "out" / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertEqual([r["reconstruction_valid"] for r in map_rows],
+                             ["True", "False", "True"])
+
+    def test_explicit_h5_path_map_allows_recorded_migration(self):
+        import h5py
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            relocated = d / "migrated" / "scandata.h5"
+            relocated.parent.mkdir(parents=True)
+            with h5py.File(relocated, "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype=np.uint16)
+            cfg = make_cfg(d)
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            data["h5_path_map"] = {"scandata.h5": str(relocated)}
+            data["h5_path_migration_evidence"] = "SYNTHETIC recorded move"
+            cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["camera_frames_reconstructable"], 3)
+            self.assertEqual(report["errors"], [])
+            rows = list(csv.DictReader(
+                (d / "out" / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertEqual(rows[0]["h5_file_verified"], "True")
+            frames = list(csv.DictReader(
+                (d / "out" / "camera_frames.csv").open(encoding="utf-8")))
+            self.assertTrue(all(r["h5_path_migrated"] == "True" for r in frames))
+            manifest = json.loads((d / "out" / "offline_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["h5_validation"]["migration_evidence"],
+                             "SYNTHETIC recorded move")
+
+    def test_explicit_h5_cannot_silently_use_wrong_basename(self):
+        import h5py
+        import numpy as np
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            wrong = d / "wrongname.h5"
+            with h5py.File(wrong, "w") as f:
+                f.create_dataset("data", shape=(3, 2, 2), dtype=np.uint16)
+            cfg = make_cfg(d)
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            data["h5_path"] = str(wrong)
+            cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["camera_frames_reconstructable"], 0)
+            self.assertTrue(any("h5_file_identity_mismatch" in e for e in report["errors"]))
+
     def test_true_positive_offline_process_and_raw_preservation(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

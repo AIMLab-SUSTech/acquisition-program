@@ -54,36 +54,239 @@ def _csv_rows(path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+def _h5_target_parts(filename: str):
+    text = str(filename or "").strip()
+    row = None
+    if "#row=" in text:
+        target, row_s = text.rsplit("#row=", 1)
+        try:
+            row = int(row_s.strip())
+        except ValueError:
+            row = None
+    else:
+        target = text
+    target = target.strip()
+    if not target or not target.lower().endswith((".h5", ".hdf5")):
+        return "", None
+    return target, row
+
+
+def _h5_resolve(raw: Path, value: str) -> Path:
+    p = Path(str(value).strip().replace("\\", "/"))
+    return p if p.is_absolute() else (raw / p)
+
+
 def _annotate_h5_row_validation(raw: Path, raw_acq: dict, cfg: dict, frames: list[dict]) -> dict:
-    """Optional actual-H5 row validation when the source H5 is available."""
-    candidates = []
+    """Per-frame H5 file identity and row validation.
+
+    Explicit ``h5_path`` never silently falls back to a default file.  A
+    per-frame ``h5_path_map`` (plus optional migration evidence) is the only
+    supported way to record an explicitly relocated source file.  When no H5
+    image is available at all (no-image replay), pairing/motion may remain
+    valid but file verification/export readiness stays false.
+    """
+    import h5py
+
+    explicit_value = None
     for val in (cfg.get("h5_path"), raw_acq.get("h5_path"), raw_acq.get("h5_file")):
         if isinstance(val, str) and val.strip():
-            p = Path(val)
-            if not p.is_absolute():
-                p = raw / p
-            candidates.append(p)
-    candidates.extend([raw / "scandata.h5", raw.parent / "scandata.h5"])
-    h5_path = next((p for p in candidates if p.is_file()), None)
-    info = {"checked": False, "h5_path": str(h5_path) if h5_path else None, "error": None}
-    if h5_path is None:
-        return info
-    try:
-        import h5py
-        with h5py.File(h5_path, "r") as f:
-            if "data" not in f:
-                raise ValueError("H5 dataset 'data' not found")
-            row_count = int(f["data"].shape[0])
-        info.update({"checked": True, "row_count": row_count})
-        for frame in frames:
-            frame["h5_row_count"] = row_count
-            frame["h5_file_checked"] = str(h5_path)
-    except Exception as exc:
-        info["error"] = str(exc)
-        for frame in frames:
-            frame["h5_row_count"] = -1
-            frame["h5_file_checked"] = str(h5_path)
-    return info
+            explicit_value = val.strip()
+            break
+    explicit_provided = explicit_value is not None
+    explicit_path = _h5_resolve(raw, explicit_value) if explicit_provided else None
+    explicit_missing = bool(explicit_provided and (explicit_path is None or not explicit_path.is_file()))
+
+    path_map = {}
+    raw_map = cfg.get("h5_path_map")
+    if raw_map is None:
+        raw_map = raw_acq.get("h5_path_map")
+    if isinstance(raw_map, dict):
+        path_map = {str(k).strip().replace("\\", "/"): str(v).strip() for k, v in raw_map.items() if v}
+    migration_evidence = cfg.get("h5_path_migration_evidence") or raw_acq.get("h5_path_migration_evidence")
+
+    target_basenames = set()
+    for frame in frames:
+        target, _row = _h5_target_parts(frame.get("filename"))
+        if target:
+            target_basenames.add(Path(target).name.lower())
+    environment_present = bool(explicit_provided or path_map)
+    for basename in target_basenames:
+        if (raw / basename).is_file() or (raw.parent / basename).is_file():
+            environment_present = True
+            break
+
+    file_cache: dict[str, dict] = {}
+    seen_errors = set()
+    info_errors = []
+    status_counts = {}
+    verified_frames = 0
+    failed_frames = 0
+    unavailable_frames = 0
+
+    def add_error(msg):
+        if msg not in seen_errors:
+            seen_errors.add(msg)
+            info_errors.append(msg)
+
+    def inspect_file(path: Path):
+        key = str(path)
+        if key in file_cache:
+            return file_cache[key]
+        entry = {"path": key, "exists": path.is_file(), "row_count": None, "error": None}
+        if entry["exists"]:
+            try:
+                with h5py.File(path, "r") as f:
+                    if "data" not in f:
+                        raise ValueError("H5 dataset 'data' not found")
+                    entry["row_count"] = int(f["data"].shape[0])
+            except Exception as exc:
+                entry["error"] = str(exc)
+        file_cache[key] = entry
+        return entry
+
+    for frame in frames:
+        target, row_from_name = _h5_target_parts(frame.get("filename"))
+        frame["h5_expected_file"] = target
+        frame["h5_path_migrated"] = False
+        frame["h5_resolved_file"] = ""
+        frame["h5_file_verified"] = None
+        frame["h5_validation_status"] = "not_h5_target"
+        frame["h5_row_count"] = None
+        frame["h5_file_checked"] = ""
+        if not target:
+            continue
+        basename = Path(target).name
+        base_lower = basename.lower()
+        map_value = None
+        for key in (target, basename, base_lower):
+            for mk, mv in path_map.items():
+                if mk.replace("\\", "/").lower() == str(key).lower():
+                    map_value = mv
+                    break
+            if map_value:
+                break
+        row_index = frame.get("saved_index")
+        try:
+            row_index = int(str(row_index).strip()) if row_index not in (None, "") else None
+        except ValueError:
+            row_index = None
+        if row_index is None:
+            row_index = row_from_name
+
+        migrated = False
+        resolved = None
+        if map_value is not None:
+            resolved = _h5_resolve(raw, map_value)
+            migrated = True
+        elif explicit_provided:
+            if explicit_missing:
+                frame["h5_resolved_file"] = str(explicit_path)
+                frame["h5_file_verified"] = False
+                frame["h5_validation_status"] = "explicit_h5_path_missing"
+                failed_frames += 1
+                status_counts["explicit_h5_path_missing"] = status_counts.get("explicit_h5_path_missing", 0) + 1
+                add_error(f"h5_explicit_path_missing:{explicit_path}")
+                continue
+            if explicit_path.name.lower() != base_lower:
+                frame["h5_resolved_file"] = str(explicit_path)
+                frame["h5_file_verified"] = False
+                frame["h5_validation_status"] = "h5_file_identity_mismatch"
+                failed_frames += 1
+                status_counts["h5_file_identity_mismatch"] = status_counts.get("h5_file_identity_mismatch", 0) + 1
+                add_error(
+                    f"h5_file_identity_mismatch:expected={basename},resolved={explicit_path.name}"
+                )
+                continue
+            resolved = explicit_path
+        else:
+            for candidate in (raw / basename, raw.parent / basename):
+                if candidate.is_file():
+                    resolved = candidate
+                    break
+            if resolved is None:
+                if environment_present:
+                    frame["h5_file_verified"] = False
+                    frame["h5_validation_status"] = "h5_file_missing"
+                    failed_frames += 1
+                    status_counts["h5_file_missing"] = status_counts.get("h5_file_missing", 0) + 1
+                    add_error(f"h5_file_missing:{basename}")
+                else:
+                    frame["h5_file_verified"] = False
+                    frame["h5_validation_status"] = "not_available"
+                    unavailable_frames += 1
+                    status_counts["not_available"] = status_counts.get("not_available", 0) + 1
+                continue
+        frame["h5_resolved_file"] = str(resolved)
+        frame["h5_file_checked"] = str(resolved)
+        frame["h5_path_migrated"] = migrated
+        if not migrated and resolved.name.lower() != base_lower:
+            frame["h5_file_verified"] = False
+            frame["h5_validation_status"] = "h5_file_identity_mismatch"
+            failed_frames += 1
+            status_counts["h5_file_identity_mismatch"] = status_counts.get("h5_file_identity_mismatch", 0) + 1
+            add_error(f"h5_file_identity_mismatch:expected={basename},resolved={resolved.name}")
+            continue
+        entry = inspect_file(resolved)
+        frame["h5_row_count"] = entry.get("row_count") if entry.get("row_count") is not None else -1
+        if not entry.get("exists"):
+            frame["h5_file_verified"] = False
+            frame["h5_validation_status"] = "h5_file_missing"
+            failed_frames += 1
+            status_counts["h5_file_missing"] = status_counts.get("h5_file_missing", 0) + 1
+            add_error(f"h5_file_missing:{resolved}")
+            continue
+        if entry.get("error"):
+            frame["h5_file_verified"] = False
+            frame["h5_validation_status"] = "h5_file_read_error"
+            failed_frames += 1
+            status_counts["h5_file_read_error"] = status_counts.get("h5_file_read_error", 0) + 1
+            add_error(f"h5_file_read_error:{resolved}:{entry['error']}")
+            continue
+        count = entry.get("row_count")
+        if row_index is None or row_index < 0 or row_index >= count:
+            frame["h5_file_verified"] = False
+            frame["h5_validation_status"] = "h5_row_out_of_range"
+            failed_frames += 1
+            status_counts["h5_row_out_of_range"] = status_counts.get("h5_row_out_of_range", 0) + 1
+            add_error(f"h5_row_out_of_range:{basename}:{row_index}:rows={count}")
+            continue
+        frame["h5_file_verified"] = True
+        frame["h5_validation_status"] = "h5_verified_migrated" if migrated else "h5_verified"
+        verified_frames += 1
+        status_counts[frame["h5_validation_status"]] = status_counts.get(
+            frame["h5_validation_status"], 0
+        ) + 1
+
+    if failed_frames:
+        overall_status = "failed"
+    elif verified_frames and not unavailable_frames:
+        overall_status = "verified"
+    elif verified_frames:
+        overall_status = "partial"
+    elif unavailable_frames:
+        overall_status = "not_available"
+    elif explicit_provided:
+        overall_status = "failed"
+    else:
+        overall_status = "not_applicable"
+    return {
+        "checked": bool(verified_frames or failed_frames or explicit_provided),
+        "status": overall_status,
+        "explicit_h5_path": explicit_value,
+        "explicit_h5_path_missing": explicit_missing,
+        "h5_path_map": path_map,
+        "migration_evidence": migration_evidence,
+        "environment_present": environment_present,
+        "targets": sorted(target_basenames),
+        "files": list(file_cache.values()),
+        "verified_frames": verified_frames,
+        "failed_frames": failed_frames,
+        "unavailable_frames": unavailable_frames,
+        "status_counts": status_counts,
+        "errors": info_errors,
+        "row_count": next((v.get("row_count") for v in file_cache.values() if v.get("row_count") is not None), None),
+        "error": info_errors[0] if info_errors else None,
+    }
 
 
 def _load_velocity(source: dict | None, config_dir: Path) -> tuple[dict, dict]:
@@ -258,7 +461,7 @@ def process_offline(
     frames = _csv_rows(raw / "camera_frames.csv")
     latches = _csv_rows(raw / "xps_external_latch.csv")
     h5_validation = _annotate_h5_row_validation(raw, raw_acq, cfg, frames)
-    proc_errors: list[str] = []
+    proc_errors: list[str] = list(h5_validation.get("errors") or [])
     latch_capacity_info = None
     if mode == "camera_timestamp_xps_latch":
         latch_cfg = raw_acq.get("latch") or {}
