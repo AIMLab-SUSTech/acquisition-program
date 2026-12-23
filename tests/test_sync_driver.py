@@ -3,6 +3,13 @@ import unittest
 
 import numpy as np
 
+import sys
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[1] / "app"
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
 from hardware.Andor.andor_camera import AndorCamera
 from sync.camera_timestamp import build_sdk3_frame
 

@@ -17,12 +17,14 @@ jobs:
       - name: 语法编译
         run: python -m compileall -q app deploy tests
 
-      # test_position_trace_nan 需要 numpy；CI 的干净 Python 没有预装
+      # 同步/飞扫测试会在离屏环境下导入 main 与相机适配层，需要这些运行库；
+      # 不连接真实相机、位移台或网络。
       - name: 安装测试依赖
-        run: python -m pip install --disable-pip-version-check numpy
+        run: python -m pip install --disable-pip-version-check numpy h5py pillow PyQt6 pyserial
 
-      # 只跑纯逻辑测试（像元表、position_trace 窗口统计），不接触相机/位移台
+      # 只跑纯逻辑/离线测试，不接触相机/位移台
       - name: 单元测试
         env:
           PYTHONIOENCODING: utf-8
+          QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests -v
