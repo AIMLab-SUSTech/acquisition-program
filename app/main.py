@@ -750,9 +750,22 @@ class FlyScanWorker(QThread):
         preview_every=5,
         frame_period_ms=None,
         r2_case=None,
+        uniform_mode=False,
+        fast_range_mm=0.0,
+        slow_step_mm=0.0,
+        slow_steps=0,
+        accel_mm_s2=0.0,
+        guard_mm=0.0,
     ):
         super().__init__()
         self.r2_case = r2_case
+        self.uniform_mode = bool(uniform_mode)
+        self.fast_range_mm = float(fast_range_mm or 0.0)
+        self.slow_step_mm = float(slow_step_mm or 0.0)
+        self.slow_steps = int(slow_steps or 0)
+        self.accel_mm_s2 = float(accel_mm_s2 or 0.0)
+        self.guard_mm = float(guard_mm or 0.0)
+        self._prev_accel = None
         self.camera = camera
         self.motion = motion
         self.scanner = scanner
@@ -904,16 +917,28 @@ class FlyScanWorker(QThread):
                 self.motion.set_axis_velocity(self.fly_axis, self.speed_mm_s)
             except Exception as e:
                 self.log_signal.emit(f"设置飞扫速度失败: {e}", "warning")
+        if self.uniform_mode and self.accel_mm_s2 > 0:
+            setter = getattr(self.motion, "set_axis_acceleration", None)
+            if setter is not None:
+                try:
+                    setter(self.fly_axis, self.accel_mm_s2)
+                except Exception as e:
+                    self.log_signal.emit(f"设置飞扫加速度失败: {e}", "warning")
 
     def _restore_fly_speed(self):
-        """飞扫结束把该轴速度恢复为扫描前的值，避免影响后续逐点扫描。"""
-        if self._prev_velocity is None:
-            return
-        if hasattr(self.motion, "set_axis_velocity"):
+        """飞扫结束把该轴速度/加速度恢复为扫描前的值，避免影响后续逐点扫描。"""
+        if self._prev_velocity is not None and hasattr(self.motion, "set_axis_velocity"):
             try:
                 self.motion.set_axis_velocity(self.fly_axis, self._prev_velocity)
             except Exception:
                 pass
+        if self._prev_accel is not None:
+            setter = getattr(self.motion, "set_axis_acceleration", None)
+            if setter is not None:
+                try:
+                    setter(self.fly_axis, self._prev_accel)
+                except Exception:
+                    pass
 
     def _abort_fly_axis(self):
         if hasattr(self.motion, "abort_axis"):
@@ -961,6 +986,18 @@ class FlyScanWorker(QThread):
                     self._prev_velocity = getter(self.fly_axis)
                 except Exception:
                     self._prev_velocity = None
+            if self.uniform_mode:
+                agetter = getattr(self.motion, "axis_accel", None)
+                if agetter is not None:
+                    try:
+                        self._prev_accel = agetter(self.fly_axis)
+                    except Exception:
+                        self._prev_accel = None
+                if self.accel_mm_s2 <= 0:
+                    try:
+                        self.accel_mm_s2 = float(self._prev_accel or 7.5)
+                    except Exception:
+                        self.accel_mm_s2 = 7.5
             axis_name = "X" if self.fly_axis == 0 else "Y"
             self.log_signal.emit(
                 f"飞行扫描开始：{axis_name} 轴 {self.speed_mm_s:g} mm/s，"
@@ -986,34 +1023,77 @@ class FlyScanWorker(QThread):
             self._phase("camera_ready")
 
             step = max(1e-6, float(self.scanner.step))
-            if self.fly_axis == 0:
-                line_length = float(self.scanner.scan_range_x)
-                cross_length = float(self.scanner.scan_range_y)
-            else:
-                line_length = float(self.scanner.scan_range_y)
-                cross_length = float(self.scanner.scan_range_x)
-            if line_length <= 0:
-                raise RuntimeError("扫描范围必须大于 0")
-
-            n_lines = max(1, int(round(cross_length / step)) + 1)
-            if n_lines == 1:
-                cross_positions = [0.0]
-            else:
+            if self.uniform_mode:
+                # 快轴：用户范围是匀速段；两端各加加速段和保护段。
+                fast_range = max(1e-6, self.fast_range_mm)
+                speed = max(1e-4, self.speed_mm_s)
+                accel = max(0.01, self.accel_mm_s2)
+                guard = max(0.0, self.guard_mm)
+                d_acc = speed * speed / (2.0 * accel)
+                line_length = fast_range + 2.0 * (d_acc + guard)
+                cross_length = max(1e-6, self.slow_step_mm * self.slow_steps)
+                n_lines = max(1, int(self.slow_steps) + 1)
                 cross_positions = [
-                    -cross_length / 2.0 + k * cross_length / (n_lines - 1)
+                    -cross_length / 2.0 + k * self.slow_step_mm
                     for k in range(n_lines)
                 ]
+                step = max(1e-6, self.slow_step_mm)
+                self.log_signal.emit(
+                    f"匀速模式：匀速段 {fast_range:g} mm，加速段 {d_acc:.3f} mm/侧，"
+                    f"保护段 {guard:g} mm/侧，实际行程 {line_length:.3f} mm",
+                    "info",
+                )
+            else:
+                if self.fly_axis == 0:
+                    line_length = float(self.scanner.scan_range_x)
+                    cross_length = float(self.scanner.scan_range_y)
+                else:
+                    line_length = float(self.scanner.scan_range_y)
+                    cross_length = float(self.scanner.scan_range_x)
+                if line_length <= 0:
+                    raise RuntimeError("扫描范围必须大于 0")
+                n_lines = max(1, int(round(cross_length / step)) + 1)
+                if n_lines == 1:
+                    cross_positions = [0.0]
+                else:
+                    cross_positions = [
+                        -cross_length / 2.0 + k * cross_length / (n_lines - 1)
+                        for k in range(n_lines)
+                    ]
             direction = 1
             idx = 0
+
+            # 新匀速模式：先按软限位校验快轴（含加速/保护段）与慢轴行程。
+            if self.uniform_mode:
+                limits_getter = getattr(self.motion, "axis_limits", None)
+                if limits_getter is not None:
+                    fast_axis = self.fly_axis
+                    slow_axis = 1 - fast_axis
+                    origin_fast = float(self.motion.get_position(fast_axis))
+                    origin_slow = float(self.motion.get_position(slow_axis))
+                    half = line_length / 2.0
+                    half_cross = cross_length / 2.0
+                    for ax_i, ctr, half_span, label in (
+                        (fast_axis, origin_fast, half, "快轴"),
+                        (slow_axis, origin_slow, half_cross, "慢轴"),
+                    ):
+                        lo, hi = limits_getter(ax_i)
+                        if lo is not None and hi is not None:
+                            if ctr - half_span < float(lo) - 1e-4 or ctr + half_span > float(hi) + 1e-4:
+                                raise RuntimeError(
+                                    f"{label}行程越界：当前 {ctr:.4f} ± {half_span:.4f} mm，"
+                                    f"软限位 {float(lo):.4f}..{float(hi):.4f} mm"
+                                )
 
             # 被动记录：与扫描时序无关的高频位置轨迹（失败不影响扫描）
             # 位置轨迹时长估算：加速度取该轴真实值（Group6 为 450 mm/s²，
             # 不再是 MFA 的 7.5），避免高速轴把 expected_duration 估得过长。
-            accel = 7.5
+            accel = max(0.01, float(self.accel_mm_s2)) if self.uniform_mode else 7.5
             accel_getter = getattr(self.motion, "axis_accel", None)
             if accel_getter is not None:
                 try:
-                    accel = float(accel_getter(self.fly_axis) or accel)
+                    if not self.uniform_mode:
+                        accel = float(accel_getter(self.fly_axis) or accel)
                 except Exception:
                     pass
             expected_s = max(
@@ -2062,8 +2142,11 @@ class LogicWindow(ModernUI):
         self.spin_fly_exposure.valueChanged.connect(self._on_fly_exposure_changed)
 
         # 飞扫范围/步长变化时刷新“预计张数与位置”
-        for fly_edit in (self.fly_range_x, self.fly_range_y, self.fly_step):
+        for fly_edit in (self.fly_fast_range, self.fly_slow_step):
             fly_edit.editingFinished.connect(self._update_fly_plan)
+        self.fly_slow_steps.valueChanged.connect(self._update_fly_plan)
+        self.spin_fly_accel.valueChanged.connect(self._update_fly_plan)
+        self.spin_fly_guard.valueChanged.connect(self._update_fly_plan)
         self.combo_fly_axis.currentTextChanged.connect(self._update_fly_plan)
         self.spin_fly_speed.valueChanged.connect(self._update_fly_plan)
         self.spin_fly_exposure.valueChanged.connect(self._update_fly_plan)
@@ -2080,8 +2163,11 @@ class LogicWindow(ModernUI):
         self._fly_preview_timer.setSingleShot(True)
         self._fly_preview_timer.setInterval(150)
         self._fly_preview_timer.timeout.connect(self._draw_fly_preview)
-        for fly_edit in (self.fly_range_x, self.fly_range_y, self.fly_step):
+        for fly_edit in (self.fly_fast_range, self.fly_slow_step):
             fly_edit.editingFinished.connect(self._draw_fly_preview)
+        self.fly_slow_steps.valueChanged.connect(self._draw_fly_preview)
+        self.spin_fly_accel.valueChanged.connect(self._draw_fly_preview)
+        self.spin_fly_guard.valueChanged.connect(self._draw_fly_preview)
         self.combo_fly_axis.currentTextChanged.connect(self._draw_fly_preview)
         self.lbl_fly_preview.on_click = self._show_fly_preview_large
         QTimer.singleShot(0, self._draw_fly_preview)
@@ -4524,7 +4610,8 @@ class LogicWindow(ModernUI):
             worker_cls = PVTFlyScanWorker if fly_settings.get("pvt") else FlyScanWorker
             self._fly_path_mode = (
                 "r2" if fly_settings.get("r2_case")
-                else ("pvt" if fly_settings.get("pvt") else "raster")
+                else ("uniform_raster" if fly_settings.get("uniform_mode")
+                      else ("pvt" if fly_settings.get("pvt") else "raster"))
             )
             self.worker = worker_cls(
                 camera=self.camera,
@@ -4541,6 +4628,12 @@ class LogicWindow(ModernUI):
                 preview_every=20,
                 frame_period_ms=fly_settings["frame_period_ms"],
                 r2_case=fly_settings.get("r2_case"),
+                uniform_mode=fly_settings.get("uniform_mode", False),
+                fast_range_mm=fly_settings.get("fast_range_mm", 0.0),
+                slow_step_mm=fly_settings.get("slow_step_mm", 0.0),
+                slow_steps=fly_settings.get("slow_steps", 0),
+                accel_mm_s2=fly_settings.get("accel_mm_s2", 0.0),
+                guard_mm=fly_settings.get("guard_mm", 0.0),
             )
         else:
             self.worker = ScanWorker(
@@ -4837,11 +4930,16 @@ class LogicWindow(ModernUI):
         except (TypeError, ValueError):
             range_x = range_y = step = 0.0
         try:
-            fly_range_x = float(self.fly_range_x.text())
-            fly_range_y = float(self.fly_range_y.text())
-            fly_step = float(self.fly_step.text())
+            fly_range_x = float(self.fly_fast_range.text() or 0.0)
+            fly_step = float(self.fly_slow_step.text() or 0.0)
+            fly_slow_steps = int(self.fly_slow_steps.value())
+            if self.combo_fly_axis.currentText().startswith("X"):
+                fly_range_x, fly_range_y = fly_range_x, fly_step * fly_slow_steps
+            else:
+                fly_range_y, fly_range_x = fly_range_x, fly_step * fly_slow_steps
         except (TypeError, ValueError):
             fly_range_x = fly_range_y = fly_step = 0.0
+            fly_slow_steps = 0
         try:
             roi_w = int(self.roi_w.text())
             roi_h = int(self.roi_h.text())
@@ -4937,12 +5035,21 @@ class LogicWindow(ModernUI):
             "fly_pixel_size_um": [float(fly["pixel_size_mm"]) * 1000.0],
             "fly_path_mode": (
                 "r2" if fly.get("r2_case")
-                else ("controller_pvt" if fly.get("pvt") else "raster")
+                else ("uniform_raster" if fly.get("uniform_mode")
+                      else ("controller_pvt" if fly.get("pvt") else "raster"))
             ),
         })
         if fly.get("r2_case"):
             params["fly_r2_case"] = str(fly["r2_case"])
             params["fly_r2_source"] = "preverified_controller_trajectory"
+        params.update({
+            "fly_fast_range_mm": [float(fly.get("fast_range_mm", 0.0))],
+            "fly_slow_step_mm": [float(fly.get("slow_step_mm", 0.0))],
+            "fly_slow_steps": [int(fly.get("slow_steps", 0))],
+            "fly_uniform_mode": bool(fly.get("uniform_mode", False)),
+            "fly_accel_mm_s2": [float(fly.get("accel_mm_s2", 0.0))],
+            "fly_guard_mm": [float(fly.get("guard_mm", 0.0))],
+        })
         # 语义补充：单位、来源、处理状态、坐标/时间约定（旧字段保持不变）
         params.update(self._semantic_attrs(kind))
         if kind == "scan":
@@ -5184,6 +5291,8 @@ class LogicWindow(ModernUI):
                         "fly_spacing_mm", "fly_frame_period_ms",
                         "fly_pixel_size_um", "pixel_size_um",
                         "fly_mode", "fly_known",
+                        "fly_fast_range_mm", "fly_slow_step_mm", "fly_slow_steps",
+                        "fly_uniform_mode", "fly_accel_mm_s2", "fly_guard_mm",
                     )
                 }
                 ranges = np.ravel(f.attrs.get("scan_range"))
@@ -5201,6 +5310,22 @@ class LogicWindow(ModernUI):
                 fly_step_vals = np.ravel(f.attrs.get("fly_step"))
                 if fly_step_vals.size >= 1:
                     params["fly_step"] = float(fly_step_vals[0])
+                # 新字段缺失时由旧 range/step 迁移：快轴取原飞扫轴范围，
+                # 慢轴用原 cross 范围 / 步长推出步数。
+                if params.get("fly_fast_range_mm") is None:
+                    fly_axis_txt = str(params.get("fly_axis") or "Y")
+                    if fly_axis_txt.startswith("X"):
+                        params["fly_fast_range_mm"] = params.get("fly_range_x")
+                        slow_span = params.get("fly_range_y")
+                    else:
+                        params["fly_fast_range_mm"] = params.get("fly_range_y")
+                        slow_span = params.get("fly_range_x")
+                    if params.get("fly_slow_step_mm") is None:
+                        params["fly_slow_step_mm"] = params.get("fly_step")
+                    if params.get("fly_slow_steps") is None and slow_span and params.get("fly_step"):
+                        params["fly_slow_steps"] = max(
+                            1, int(round(float(slow_span) / float(params["fly_step"])))
+                        )
         except Exception as exc:
             QMessageBox.warning(self, "载入失败", f"无法读取 {os.path.basename(path)}：\n{exc}")
             return
@@ -5231,9 +5356,26 @@ class LogicWindow(ModernUI):
         set_text(self.scan_range_x, params.get("scan_range_x"), "范围")
         set_text(self.scan_range_y, params.get("scan_range_y"))
         set_text(self.scan_step, params.get("scan_step"), "步长")
-        set_text(self.fly_range_x, params.get("fly_range_x"), "飞扫范围")
-        set_text(self.fly_range_y, params.get("fly_range_y"))
-        set_text(self.fly_step, params.get("fly_step"), "飞扫步长")
+        set_text(self.fly_fast_range, params.get("fly_fast_range_mm"), "快轴范围")
+        set_text(self.fly_slow_step, params.get("fly_slow_step_mm"), "慢轴步长")
+        if params.get("fly_slow_steps") is not None:
+            try:
+                self.fly_slow_steps.setValue(int(params["fly_slow_steps"]))
+                applied.append("慢轴步数")
+            except Exception:
+                pass
+        if params.get("fly_accel_mm_s2") is not None:
+            try:
+                self.spin_fly_accel.setValue(float(params["fly_accel_mm_s2"]))
+                applied.append("飞扫加速度")
+            except Exception:
+                pass
+        if params.get("fly_guard_mm") is not None:
+            try:
+                self.spin_fly_guard.setValue(float(params["fly_guard_mm"]))
+                applied.append("保护段")
+            except Exception:
+                pass
         if params["scan_method"]:
             text = str(params["scan_method"])
             if self.combo_scan_mode.findText(text) >= 0:
@@ -6317,6 +6459,19 @@ class LogicWindow(ModernUI):
         if self.spin_fly_speed.value() > vmax:
             self._set_fly_spin(self.spin_fly_speed, vmax)
         self.spin_fly_speed.setToolTip(f"硬件最大速度 {vmax:g} mm/s")
+        try:
+            amax = None
+            if self.motion is not None and hasattr(self.motion, "axis_max_acceleration"):
+                amax = self.motion.axis_max_acceleration(axis)
+            if not amax:
+                amax = 10.0 if axis == 0 else 600.0
+            amax = float(amax)
+            self.spin_fly_accel.setMaximum(amax)
+            if self.spin_fly_accel.value() > amax:
+                self._set_fly_spin(self.spin_fly_accel, amax)
+            self.spin_fly_accel.setToolTip(f"硬件最大加速度 {amax:g} mm/s²")
+        except Exception:
+            pass
         self._update_fly_calc()
 
     def _on_fly_path_changed(self, *args):
@@ -6324,6 +6479,8 @@ class LogicWindow(ModernUI):
         r2_case = self._fly_r2_case()
         if not r2_case:
             self.combo_fly_axis.setEnabled(True)
+            for w in (self.fly_fast_range, self.fly_slow_step, self.fly_slow_steps):
+                w.setEnabled(True)
             self._update_fly_calc()
             self._update_fly_plan()
             return
@@ -6338,11 +6495,17 @@ class LogicWindow(ModernUI):
         self._update_fly_speed_limit()
         # 未连接控制器时 spin 的默认上限仍是 X 轴的 2.5；R2 的 Y 轴名义速度需保留。
         self.spin_fly_speed.setMaximum(max(200.0, self.spin_fly_speed.maximum()))
+        self.fly_fast_range.setText("38")
+        self.fly_slow_step.setText("0.8")
+        self.fly_slow_steps.blockSignals(True)
+        self.fly_slow_steps.setValue(30)
+        self.fly_slow_steps.blockSignals(False)
         updates = (
             (self.spin_fly_speed, "setValue", float(info.get("speed_mm_s", 50))),
             (self.spin_fly_exposure, "setValue", 0.4),
             (self.spin_fly_pixel, "setValue", 6.5),
             (self.spin_fly_period, "setValue", 11.73),
+            (self.spin_fly_accel, "setValue", 450.0),
         )
         for widget, method, value in updates:
             widget.blockSignals(True)
@@ -6350,9 +6513,8 @@ class LogicWindow(ModernUI):
                 getattr(widget, method)(value)
             finally:
                 widget.blockSignals(False)
-        self.fly_range_x.setText("24")
-        self.fly_range_y.setText("38")
-        self.fly_step.setText("0.8")
+        for w in (self.fly_fast_range, self.fly_slow_step, self.fly_slow_steps):
+            w.setEnabled(False)
         self._update_fly_calc()
         self._update_fly_plan()
         self._refresh_fly_period_min()
@@ -6488,6 +6650,11 @@ class LogicWindow(ModernUI):
             return None
         return cases[idx - 2]["case"]
 
+    def _fly_uniform_mode(self) -> bool:
+        """新“逐行往返（匀速范围+加速保护）”模式。"""
+        combo = getattr(self, "combo_fly_path", None)
+        return bool(combo is not None and combo.currentText().startswith("逐行往返（匀速"))
+
     def get_fly_scan_settings(self):
         """返回当前飞扫参数，供运动/采集时序与记录使用。"""
         idx = (
@@ -6495,15 +6662,22 @@ class LogicWindow(ModernUI):
             if getattr(self, "combo_fly_path", None) is not None
             else 0
         )
+        r2_case = self._fly_r2_case()
         return {
             "axis": "X" if self.combo_fly_axis.currentText().startswith("X") else "Y",
             "mode": self.combo_fly_mode.currentText(),
             "speed_mm_s": float(self.spin_fly_speed.value()),
+            "accel_mm_s2": float(self.spin_fly_accel.value()),
+            "guard_mm": float(self.spin_fly_guard.value()),
             "exposure_ms": float(self.spin_fly_exposure.value()),
             "blur_px": float(self.spin_fly_blur.value()),
             "spacing_mm": float(self.spin_fly_spacing.value()),
-            "pvt": bool(idx > 0),
-            "r2_case": self._fly_r2_case(),
+            "pvt": bool(idx == 1 or r2_case is not None),
+            "uniform_mode": self._fly_uniform_mode(),
+            "r2_case": r2_case,
+            "fast_range_mm": float(self.fly_fast_range.text() or 0.0),
+            "slow_step_mm": float(self.fly_slow_step.text() or 0.0),
+            "slow_steps": int(self.fly_slow_steps.value()),
             "frame_period_ms": float(self._fly_frame_period() * 1000.0),
             "pixel_size_mm": max(1e-6, float(self.spin_fly_pixel.value()) / 1000.0),
         }
@@ -6526,39 +6700,47 @@ class LogicWindow(ModernUI):
                 "r2_case": r2_case,
             }
         try:
-            range_x = float(self.fly_range_x.text())
-            range_y = float(self.fly_range_y.text())
-            step = float(self.fly_step.text())
+            fast_range = float(self.fly_fast_range.text())
+            step = float(self.fly_slow_step.text())
+            steps = int(self.fly_slow_steps.value())
         except (TypeError, ValueError):
             return None
-        if range_x <= 0 or range_y <= 0 or step <= 0:
+        if fast_range <= 0 or step <= 0 or steps < 1:
             return None
-
         axis = 0 if self.combo_fly_axis.currentText().startswith("X") else 1
-        line_length = range_x if axis == 0 else range_y
-        cross_length = range_y if axis == 0 else range_x
-        lines = max(1, int(round(cross_length / step)) + 1)
-        if lines == 1:
-            positions = [0.0]
-        else:
-            # 行位置在范围内均匀铺开，保证首末行正好落在 ±范围/2
-            positions = [
-                -cross_length / 2.0 + k * cross_length / (lines - 1)
-                for k in range(lines)
-            ]
-        row_spacing = (
-            cross_length / (lines - 1) if lines > 1 else 0.0
-        )
+        cross_length = step * steps
+        lines = steps + 1
+        positions = [
+            -cross_length / 2.0 + k * step for k in range(lines)
+        ]
+        range_x = fast_range if axis == 0 else cross_length
+        range_y = cross_length if axis == 0 else fast_range
+        uniform_mode = self._fly_uniform_mode()
+        travel_length = fast_range
+        if uniform_mode:
+            try:
+                v = max(1e-4, float(self.spin_fly_speed.value()))
+                a = max(0.01, float(self.spin_fly_accel.value()))
+                g = max(0.0, float(self.spin_fly_guard.value()))
+                travel_length = fast_range + 2.0 * (v * v / (2.0 * a) + g)
+            except Exception:
+                travel_length = fast_range
         return {
             "axis": axis,
             "range_x": range_x,
             "range_y": range_y,
-            "step": step,
-            "line_length": line_length,
+            "fast_range": fast_range,
+            "travel_length": travel_length,
+            "uniform_mode": uniform_mode,
             "cross_length": cross_length,
+            "step": step,
+            "steps": steps,
+            "slow_step": step,
+            "slow_steps": steps,
+            "line_length": fast_range,
             "lines": lines,
             "positions": positions,
-            "row_spacing": row_spacing,
+            "row_spacing": step,
         }
 
     def _update_fly_plan(self):
@@ -6593,6 +6775,36 @@ class LogicWindow(ModernUI):
 
         period = self._fly_frame_period()
         speed = max(1e-4, float(self.spin_fly_speed.value()))
+        if plan.get("uniform_mode"):
+            accel = max(0.01, float(self.spin_fly_accel.value()))
+            guard = max(0.0, float(self.spin_fly_guard.value()))
+            d_acc = speed * speed / (2.0 * accel)
+            travel = float(plan["fast_range"]) + 2.0 * (d_acc + guard)
+            line_seconds = (
+                2.0 * speed / accel
+                + float(plan["fast_range"]) / speed
+                + 2.0 * guard / speed
+            )
+            per_line = max(1, int(round(line_seconds / period)))
+            total = per_line * plan["lines"]
+            self._fly_planned_total = total
+            self._fly_per_line = per_line
+            self.lbl_fly_plan.setText(
+                f"新匀速模式：{plan['lines']} 行 × 约 {per_line} 帧 ≈ {total} 帧；"
+                f"快轴匀速段 {plan['fast_range']:g} mm，"
+                f"加速段 {d_acc:.3f} mm/侧，保护段 {guard:g} mm/侧，"
+                f"实际行程 {travel:.3f} mm；慢轴步长 {plan['step']:g} mm × "
+                f"{plan['steps']} 步；帧周期 {period * 1000:g} ms"
+            )
+            self.lbl_fly_plan.setStyleSheet("color: #007BFF;")
+            self.lbl_fly_plan.setToolTip(
+                "快轴在匀速段内按设定速度运动；加速段和保护段在匀速段两侧伸出。"
+            )
+            timer = getattr(self, "_fly_preview_timer", None)
+            if timer is not None:
+                timer.start()
+            return
+
         accel = 7.5  # XPS 默认最大加速度 mm/s²
         if self.motion is not None and hasattr(self.motion, "axis_accel"):
             try:
@@ -6646,15 +6858,25 @@ class LogicWindow(ModernUI):
             raise ValueError("请检查范围 X/Y 与步长，必须为大于 0 的数字")
         from Scanner import Scanner
 
+        fast_total = float(
+            plan.get("travel_length")
+            or plan.get("fast_range")
+            or plan.get("line_length")
+            or 0.0
+        )
+        axis = plan["axis"]
+        scan_x = fast_total if axis == 0 else plan["cross_length"]
+        scan_y = plan["cross_length"] if axis == 0 else fast_total
         scanner = Scanner(
             step=plan["step"],
-            scan_range_x=plan["range_x"],
-            scan_range_y=plan["range_y"],
+            scan_range_x=scan_x,
+            scan_range_y=scan_y,
             mode="rectangle",
         )
         self.log_success(
             f"生成飞行扫描路径: 矩形, {plan['lines']} 行, "
-            f"范围 {plan['range_x']:g}×{plan['range_y']:g} mm, 步长 {plan['step']:g} mm"
+            f"快轴 {'总行程' if plan.get('uniform_mode') else '范围'} {fast_total:g} mm, "
+            f"慢轴 步长 {plan['step']:g} mm × {plan['steps']} 步"
         )
         return scanner
 
@@ -6705,7 +6927,7 @@ class LogicWindow(ModernUI):
         plan = self._fly_plan()
         if plan is None:
             return None
-        line_length = float(plan["line_length"])
+        line_length = float(plan.get("travel_length", plan["line_length"]))
         r2_case = plan.get("r2_case")
         if r2_case:
             try:
@@ -6757,12 +6979,15 @@ class LogicWindow(ModernUI):
             samples_per_line = int(getattr(self, "_fly_per_line", 0) or 24)
         samples_per_line = max(2, min(int(samples_per_line), 500))
         speed = max(1e-4, float(self.spin_fly_speed.value()))
-        accel = 7.5
-        if self.motion is not None and hasattr(self.motion, "axis_accel"):
-            try:
-                accel = float(self.motion.axis_accel(plan["axis"]) or accel)
-            except Exception:
-                pass
+        if plan.get("uniform_mode"):
+            accel = max(0.01, float(self.spin_fly_accel.value()))
+        else:
+            accel = 7.5
+            if self.motion is not None and hasattr(self.motion, "axis_accel"):
+                try:
+                    accel = float(self.motion.axis_accel(plan["axis"]) or accel)
+                except Exception:
+                    pass
         accel = max(0.1, accel)
         # 加速段/减速段走得慢、帧更密，按速度曲线算每帧的实际位置
         offsets = self._fly_profile_positions(

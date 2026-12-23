@@ -2,7 +2,7 @@ import sys
 import time
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                              QGroupBox, QFormLayout, QLabel, QLineEdit, QPushButton, 
-                             QComboBox, QCheckBox, QDoubleSpinBox, QTabWidget, QGridLayout, 
+                             QComboBox, QCheckBox, QDoubleSpinBox, QSpinBox, QTabWidget, QGridLayout, 
                              QFrame, QPlainTextEdit, QSizePolicy, QScrollArea, QSplitter,
                              QAbstractSpinBox)
 from PyQt6.QtCore import Qt, QObject, QEvent
@@ -546,14 +546,24 @@ class ModernUI(QMainWindow):
             fly_path_options.extend(item["label"] for item in r2_cases())
         except Exception:
             pass
+        fly_path_options.append("逐行往返（匀速范围+加速保护）")
         self.combo_fly_path = self.mk_combo(fly_path_options)
         f_range.addRow("轨迹:", self.combo_fly_path)
-        self.fly_range_x = QLineEdit("0.2"); self.fly_range_x.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.fly_range_y = QLineEdit("0.2"); self.fly_range_y.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.fly_step = QLineEdit("0.1"); self.fly_step.setAlignment(Qt.AlignmentFlag.AlignRight)
-        f_range.addRow("范围 X (mm):", self.fly_range_x)
-        f_range.addRow("范围 Y (mm):", self.fly_range_y)
-        f_range.addRow("步长 (mm):", self.fly_step)
+        self.fly_fast_range = QLineEdit("0.2"); self.fly_fast_range.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.fly_fast_range.setToolTip("快轴范围；新模式下这是匀速成像段范围，加速段/保护段加在两侧")
+        self.fly_slow_step = QLineEdit("0.1"); self.fly_slow_step.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.fly_slow_step.setToolTip("慢轴相邻行间距；所有飞扫模式统一用步长+步数")
+        self.fly_slow_steps = QSpinBox()
+        self.fly_slow_steps.setRange(1, 100000)
+        self.fly_slow_steps.setValue(2)
+        self.fly_slow_steps.setSuffix(" 步")
+        self.fly_slow_steps.setToolTip("慢轴步数；扫描行数 = 步数 + 1")
+        f_range.addRow("快轴范围 (mm):", self.fly_fast_range)
+        f_range.addRow("慢轴步长 (mm):", self.fly_slow_step)
+        f_range.addRow("慢轴步数:", self.fly_slow_steps)
+        self.lbl_fly_rows = QLabel("慢轴行数 = 步数 + 1 = 3")
+        self.lbl_fly_rows.setStyleSheet("color: #666;")
+        f_range.addRow("", self.lbl_fly_rows)
         g_range.setLayout(f_range); layout.addWidget(g_range)
 
         g_param = QGroupBox("飞扫参数"); form = QFormLayout()
@@ -572,6 +582,24 @@ class ModernUI(QMainWindow):
         self.spin_fly_speed.setKeyboardTracking(False)
         self.spin_fly_speed.setAlignment(Qt.AlignmentFlag.AlignRight)
         form.addRow("扫描速度:", self.spin_fly_speed)
+        self.spin_fly_accel = QDoubleSpinBox()
+        self.spin_fly_accel.setRange(0.01, 600.0)
+        self.spin_fly_accel.setDecimals(3)
+        self.spin_fly_accel.setValue(7.5)
+        self.spin_fly_accel.setSuffix(" mm/s²")
+        self.spin_fly_accel.setKeyboardTracking(False)
+        self.spin_fly_accel.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.spin_fly_accel.setToolTip("新“匀速范围+加速保护”模式用于计算加速距离；不得超过该轴控制器上限")
+        form.addRow("扫描加速度:", self.spin_fly_accel)
+        self.spin_fly_guard = QDoubleSpinBox()
+        self.spin_fly_guard.setRange(0.0, 100.0)
+        self.spin_fly_guard.setDecimals(3)
+        self.spin_fly_guard.setValue(0.1)
+        self.spin_fly_guard.setSuffix(" mm")
+        self.spin_fly_guard.setKeyboardTracking(False)
+        self.spin_fly_guard.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.spin_fly_guard.setToolTip("新模式下匀速段两侧各保留的保护段")
+        form.addRow("保护段:", self.spin_fly_guard)
 
         self.spin_fly_exposure = QDoubleSpinBox()
         self.spin_fly_exposure.setRange(0.001, 10000.0)

@@ -564,6 +564,29 @@ class xps(MotionController):
             return True
         return False
 
+    def set_axis_acceleration(self, axis, acceleration):
+        """设置单轴 SGamma 加速度（mm/s²），沿用当前速度/抖动参数。"""
+        stage = self.axis_stage(axis)
+        if stage and self.xps is not None:
+            amax = self.axis_max_acceleration(axis)
+            if amax:
+                acceleration = min(float(acceleration), float(amax))
+            ret, velo, _old_acc, jt0, jt1 = (
+                self.xps._xps.PositionerSGammaParametersGet(
+                    self.xps._sid, stage
+                )
+            )
+            if ret != 0:
+                raise RuntimeError(f"SGamma 参数读取失败: {ret}")
+            ret, msg = self.xps._xps.PositionerSGammaParametersSet(
+                self.xps._sid, stage, float(velo), float(acceleration),
+                float(jt0), float(jt1)
+            )
+            if ret != 0:
+                raise RuntimeError(f"SGamma 加速度设置失败: {ret} {msg}")
+            return True
+        return False
+
     def ensure_async_connection(self):
         """建立第二条 XPS 连接：移动命令会阻塞到运动结束，放在该连接上执行，
         主连接即可在运动过程中持续读取位置。"""
