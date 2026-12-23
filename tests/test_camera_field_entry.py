@@ -269,6 +269,20 @@ class CameraOnlyFieldEntryTests(unittest.TestCase):
             self.assertTrue(any("roi_readback_mismatch" in e for e in summary["errors"]))
             self.assertFalse(summary["validation_passed"])
 
+        class CenteredRoiCamera(FakeCamera):
+            def info(self):
+                return {"width": 2560, "height": 2160}
+            def set_roi(self, width, height, off_x=0, off_y=0):
+                return {"width": width, "height": height, "x0": 1278, "y0": 1079}
+        with tempfile.TemporaryDirectory() as d:
+            summary = capture_camera_only(
+                CenteredRoiCamera(), Path(d) / "centered", frames=3,
+                period_ms=11.73, exposure_ms=0.4, width=4, height=2,
+                timing_only=True,
+            )
+            self.assertTrue(summary["roi_readback_ok"])
+            self.assertTrue(summary["validation_passed"], summary["validation_failures"])
+
     def test_camera_only_bad_shutter_fails_before_capture(self):
         class RollingCamera(FakeCamera):
             def set_shutter_mode(self, mode):

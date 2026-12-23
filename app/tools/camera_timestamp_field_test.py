@@ -124,6 +124,17 @@ def capture_camera_only(
         ):
             raise RuntimeError("MetadataEnable/MetadataTimestamp 回读失败")
         if hasattr(camera, "set_roi"):
+            sensor_width = sensor_height = None
+            if hasattr(camera, "info"):
+                try:
+                    cam_info = camera.info()
+                    if isinstance(cam_info, dict):
+                        sw = cam_info.get("width")
+                        sh = cam_info.get("height")
+                        if sw is not None and sh is not None:
+                            sensor_width, sensor_height = int(sw), int(sh)
+                except Exception:
+                    sensor_width = sensor_height = None
             roi = camera.set_roi(int(width), int(height), 0, 0)
             if not isinstance(roi, dict):
                 roi = {}
@@ -134,16 +145,29 @@ def capture_camera_only(
                 roi_y0 = int(roi.get("y0", roi.get("top", 0)) or 0)
             except (TypeError, ValueError):
                 roi_w, roi_h, roi_x0, roi_y0 = int(width), int(height), 0, 0
+            if sensor_width and sensor_height:
+                expected_left = max(
+                    1, min(sensor_width // 2 - int(width) // 2
+                           + 1, sensor_width - int(width) + 1)
+                )
+                expected_top = max(
+                    1, min(sensor_height // 2 - int(height) // 2
+                           + 1, sensor_height - int(height) + 1)
+                )
+                expected_x0, expected_y0 = expected_left - 1, expected_top - 1
+            else:
+                expected_x0, expected_y0 = 0, 0
             roi_readback_ok = bool(
                 "width" in roi and "height" in roi
                 and roi_w == int(width) and roi_h == int(height)
-                and roi_x0 == 0 and roi_y0 == 0
+                and roi_x0 == expected_x0 and roi_y0 == expected_y0
             )
             if not roi_readback_ok:
                 errors.append(
                     "roi_readback_mismatch:"
-                    f"requested={int(width)}x{int(height)}@0,0,"
-                    f"returned={roi_w}x{roi_h}@{roi_x0},{roi_y0}"
+                    f"requested={int(width)}x{int(height)}@center,"
+                    f"returned={roi_w}x{roi_h}@{roi_x0},{roi_y0},"
+                    f"expected_offset={expected_x0},{expected_y0}"
                 )
         else:
             roi = {}
@@ -387,7 +411,7 @@ def capture_camera_only(
         except Exception:
             pass
         config = {
-            "software_version": "1.4.39",
+            "software_version": "1.4.40",
             "sync_mode": "camera_timestamp",
             "field_test_entry": "camera_only_no_xps_no_motion",
             "requested": {
