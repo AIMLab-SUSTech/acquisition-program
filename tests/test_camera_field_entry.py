@@ -102,6 +102,13 @@ class CameraOnlyFieldEntryTests(unittest.TestCase):
             self.assertEqual(summary["errors"], [])
             self.assertTrue(cam.metadata_enabled)
             self.assertTrue(cam.stopped)
+            self.assertAlmostEqual(
+                summary["camera_info_initial"]["exposure_time_readback_s"], 0.01
+            )
+            self.assertAlmostEqual(
+                summary["camera_info_configured"]["exposure_time_readback_s"], 0.0004
+            )
+            self.assertTrue(summary["validation_passed"])
             with h5py.File(out / "samples.h5", "r") as f:
                 self.assertEqual(f["data"].shape, (2, 2, 4))
                 self.assertEqual(f["camera_timestamp_ticks"].dtype, np.uint64)
