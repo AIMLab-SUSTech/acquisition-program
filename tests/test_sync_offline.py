@@ -1,0 +1,208 @@
+import csv
+import hashlib
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from sync.offline_process import process_offline
+from sync.pipeline import write_sync_outputs
+
+HIGH_TICK = (1 << 63) + 987654321
+
+
+def raw_frames(n=3):
+    return [{
+        "frame_index": i,
+        "saved_index": i,
+        "filename": f"scandata.h5#row={i}",
+        "camera_timestamp_ticks": HIGH_TICK + i * 469000,
+        "camera_timestamp_frequency": 40_000_000.0,
+        "host_perf_counter_ns": 1_000_000_000 + i * 11_725_000,
+        "exposure_time_actual_s": 0.000397295775,
+        "valid": True,
+        "segment": "pvt",
+    } for i in range(n)]
+
+
+def raw_latches(n=3):
+    return [{
+        "latch_index": i, "raw_x": str(1.0 + i * 0.5), "raw_y": str(2.0 + i * 0.25),
+        "x_unit": "controller_raw_uncalibrated", "y_unit": "controller_raw_uncalibrated",
+        "edge_state": "start", "edge": "start", "valid": True,
+        "status": "synthetic",
+    } for i in range(n)]
+
+
+def make_raw(d: Path):
+    raw = d / "raw_sync"
+    write_sync_outputs(
+        raw, mode="camera_timestamp_xps_latch",
+        config={"sync_mode": "camera_timestamp_xps_latch", "software_version": "synthetic-raw"},
+        frames=raw_frames(), latches=raw_latches(),
+        nominal_frame_period_s=0.011724845,
+    )
+    return raw
+
+
+def make_cfg(d: Path, anchors=True, velocity=True):
+    cfg = {
+        "mode": "camera_timestamp_xps_latch",
+        "calibration_version": "cal-synthetic-v1",
+        "calibration": {
+            "version": "cal-synthetic-v1",
+            "calibrated": True,
+            "edge_known": True,
+            "edge": "start",
+            "latency_s": 0.000010,
+            "x_scale_to_mm": 1.0,
+            "y_scale_to_mm": 1.0,
+            "x_direction": 1.0,
+            "y_direction": 1.0,
+            "x_offset_mm": 0.0,
+            "y_offset_mm": 0.0,
+            "units_confirmed": True,
+        },
+    }
+    if anchors:
+        cfg["anchors"] = [
+            {"frame_index": 0, "latch_index": 0, "kind": "start", "evidence": "synthetic start"},
+            {"frame_index": 2, "latch_index": 2, "kind": "end", "evidence": "synthetic end"},
+        ]
+    if velocity:
+        vp = d / "velocity.csv"
+        with vp.open("w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["frame_index", "vx", "vy", "ax", "ay", "uniform"])
+            for i in range(3):
+                w.writerow([i, 0, 50, 0, 0, "True"])
+        cfg["velocity_source"] = {
+            "type": "csv", "path": "velocity.csv", "version": "vel-synthetic-v1",
+            "method": "synthetic constant velocity",
+        }
+    cp = d / "processing.json"
+    cp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    return cp
+
+
+class SyncOfflineProcessTests(unittest.TestCase):
+    def test_true_positive_offline_process_and_raw_preservation(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            cfg = make_cfg(d)
+            out = d / "out"
+            report = process_offline(raw, out, cfg)
+            self.assertEqual(report["camera_frames_total"], 3)
+            self.assertEqual(report["latch_records"], 3)
+            self.assertEqual(report["paired_frames"], 3)
+            self.assertEqual(report["motion_estimates_valid"], 3)
+            self.assertEqual(report["errors"], [])
+            for name in ("acquisition_config.json", "camera_frames.csv", "xps_external_latch.csv",
+                         "frame_position_map.csv", "motion_estimate.csv",
+                         "sync_quality_report.json", "sync_log.txt"):
+                self.assertTrue((out / name).is_file(), name)
+                self.assertEqual(
+                    (raw / name).read_bytes(),
+                    (out / "raw_input" / name).read_bytes(),
+                    name,
+                )
+            raw_rows = list(csv.DictReader((raw / "camera_frames.csv").open(encoding="utf-8")))
+            out_rows = list(csv.DictReader((out / "camera_frames.csv").open(encoding="utf-8")))
+            self.assertEqual(raw_rows[0]["camera_timestamp_ticks"], str(HIGH_TICK))
+            self.assertEqual(out_rows[0]["camera_timestamp_ticks"], str(HIGH_TICK))
+            manifest = json.loads((out / "offline_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["calibration_version"], "cal-synthetic-v1")
+            self.assertEqual(manifest["velocity_source"]["version"], "vel-synthetic-v1")
+            self.assertEqual(manifest["anchors"][0]["evidence"], "synthetic start")
+            out_cfg = json.loads((out / "acquisition_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(out_cfg["offline_processing"]["calibration_version"], "cal-synthetic-v1")
+            self.assertEqual(out_cfg["offline_processing"]["raw_files"]["camera_frames.csv"]["sha256"],
+                             hashlib.sha256((raw / "camera_frames.csv").read_bytes()).hexdigest())
+            row = next(csv.DictReader((out / "motion_estimate.csv").open(encoding="utf-8")))
+            self.assertAlmostEqual(
+                float(row["end_y_mm"]) - float(row["start_y_mm"]),
+                50.0 * 0.000397295775,
+            )
+
+    def test_offline_refuses_nonempty_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            cfg = make_cfg(d)
+            out = d / "out"
+            out.mkdir()
+            (out / "x.txt").write_text("x", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                process_offline(raw, out, cfg)
+
+    def test_csv_string_false_and_empty_saved_index(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            p = raw / "camera_frames.csv"
+            rows = list(csv.DictReader(p.open(encoding="utf-8")))
+            rows[1]["frame_valid"] = "False"
+            rows[2]["saved_index"] = ""
+            with p.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+                w.writeheader()
+                w.writerows(rows)
+            cfg = make_cfg(d)
+            out = d / "out"
+            report = process_offline(raw, out, cfg)
+            out_rows = list(csv.DictReader((out / "camera_frames.csv").open(encoding="utf-8")))
+            self.assertEqual(out_rows[1]["frame_valid"], "False")
+            self.assertEqual(out_rows[2]["saved_index"], "")
+            self.assertEqual(report["paired_frames"], 2)  # frame 0 and end-anchor frame 2
+            mp = list(csv.DictReader((out / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertEqual(mp[1]["match_valid"], "False")
+            self.assertEqual(mp[1]["reason"], "camera_frame_invalid")
+
+    def test_duplicate_latch_index_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            p = raw / "xps_external_latch.csv"
+            rows = list(csv.DictReader(p.open(encoding="utf-8")))
+            rows[2]["latch_index"] = "1"
+            with p.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+                w.writeheader()
+                w.writerows(rows)
+            out = d / "out"
+            report = process_offline(raw, out, make_cfg(d))
+            self.assertEqual(report["paired_frames"], 0)
+            self.assertTrue(any("duplicate_latch_index" in e for e in report["errors"]))
+            self.assertIn(1, report["duplicate_latch_indices"])
+
+    def test_no_anchors_stays_diagnostic(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = make_raw(d)
+            cfg = make_cfg(d, anchors=False, velocity=True)
+            report = process_offline(raw, d / "out", cfg)
+            self.assertEqual(report["paired_frames"], 0)
+            self.assertEqual(report["motion_estimates_valid"], 0)
+            self.assertIn("no_pairing_anchor_evidence", report["errors"])
+
+    def test_camera_only_offline(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            raw = d / "raw_sync"
+            write_sync_outputs(
+                raw, mode="camera_timestamp", config={"sync_mode": "camera_timestamp"},
+                frames=raw_frames(),
+            )
+            cp = d / "cfg.json"
+            cp.write_text(json.dumps({"mode": "camera_timestamp"}), encoding="utf-8")
+            out = d / "out"
+            report = process_offline(raw, out, cp)
+            self.assertEqual(report["mode"], "camera_timestamp")
+            self.assertEqual(report["paired_frames"], 0)
+            self.assertTrue((out / "camera_frames.csv").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,129 @@
+import csv
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import h5py
+import numpy as np
+
+from tools.camera_timestamp_field_test import capture_camera_only
+
+
+class FakeCamera:
+    def __init__(self, fail_at=None):
+        self.fail_at = fail_at
+        self.metadata_enabled = False
+        self.last_timing = None
+        self.i = 0
+        self.stopped = False
+
+    def metadata_info(self):
+        return {
+            "metadata_enabled_readback": self.metadata_enabled,
+            "metadata_timestamp_readback": self.metadata_enabled,
+            "timestamp_clock_frequency_hz": 40_000_000,
+            "frame_period_actual_s": 0.01173,
+        }
+
+    def set_metadata_enabled(self, enabled):
+        self.metadata_enabled = bool(enabled)
+        return self.metadata_info()
+
+    def set_roi(self, width, height, off_x=0, off_y=0):
+        return {"width": width, "height": height, "x0": 0, "y0": 0}
+
+    def set_ex_time(self, s):
+        self.exposure = s
+
+    def set_frame_period(self, s):
+        self.period = s
+        return s
+
+    def reset_timing_session(self):
+        self.i = 0
+
+    def set_trigger_mode(self, mode):
+        self.mode = mode
+
+    def get_frame_period(self):
+        return 0.01173
+
+    def stop_acquisition(self):
+        self.stopped = True
+
+    def read_newest_image(self):
+        if self.fail_at is not None and self.i == self.fail_at:
+            raise RuntimeError("simulated read error")
+        i = self.i
+        self.i += 1
+        self.last_timing = {
+            "frame_index": i,
+            "camera_timestamp_ticks": (1 << 63) + i * 469000,
+            "camera_timestamp_frequency": 40_000_000.0,
+            "host_perf_counter_ns": 1_000_000_000 + i * 11_730_000,
+            "exposure_time_actual_s": 0.0004,
+            "frame_valid": True,
+            "dropped_frame_flag": False,
+            "segment": 0,
+        }
+        return (np.arange(8, dtype="<u2").reshape(2, 4) + i).astype(np.uint16)
+
+
+class CameraOnlyFieldEntryTests(unittest.TestCase):
+    def test_camera_only_samples_and_sync_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            cam = FakeCamera()
+            out = Path(d) / "field"
+            summary = capture_camera_only(
+                cam, out, frames=5, period_ms=11.73, exposure_ms=0.4,
+                width=4, height=2, sample_count=2,
+            )
+            self.assertEqual(summary["received_frames"], 5)
+            self.assertEqual(summary["saved_frames"], 2)
+            self.assertEqual(summary["errors"], [])
+            self.assertTrue(cam.metadata_enabled)
+            self.assertTrue(cam.stopped)
+            with h5py.File(out / "samples.h5", "r") as f:
+                self.assertEqual(f["data"].shape, (2, 2, 4))
+                self.assertEqual(f["camera_timestamp_ticks"].dtype, np.uint64)
+            rows = list(csv.DictReader((out / "camera_frames.csv").open(encoding="utf-8")))
+            self.assertEqual(len(rows), 5)
+            self.assertEqual(rows[0]["camera_timestamp_ticks"], str((1 << 63)))
+            self.assertEqual(rows[0]["saved_index"], "0")
+            self.assertEqual(rows[1]["saved_index"], "")
+            self.assertEqual(rows[2]["saved_index"], "1")
+            # camera-only mode has no valid latch pairing
+            map_rows = list(csv.DictReader((out / "frame_position_map.csv").open(encoding="utf-8")))
+            self.assertTrue(all(r["match_valid"] == "False" for r in map_rows))
+            self.assertTrue((out / "xps_external_latch.csv").is_file())
+            cfg = json.loads((out / "acquisition_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["sync_mode"], "camera_timestamp")
+            self.assertEqual(cfg["field_test_entry"], "camera_only_no_xps_no_motion")
+
+    def test_camera_only_save_all(self):
+        with tempfile.TemporaryDirectory() as d:
+            cam = FakeCamera()
+            out = Path(d) / "field_all"
+            summary = capture_camera_only(
+                cam, out, frames=3, width=4, height=2, save_h5_all=True,
+            )
+            self.assertEqual(summary["saved_frames"], 3)
+            with h5py.File(out / "camera_only_test.h5", "r") as f:
+                self.assertEqual(f["data"].shape, (3, 2, 4))
+            rows = list(csv.DictReader((out / "camera_frames.csv").open(encoding="utf-8")))
+            self.assertEqual([r["saved_index"] for r in rows], ["0", "1", "2"])
+
+    def test_camera_only_partial_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            cam = FakeCamera(fail_at=2)
+            out = Path(d) / "field_fail"
+            summary = capture_camera_only(cam, out, frames=5, width=4, height=2)
+            self.assertEqual(summary["received_frames"], 2)
+            self.assertTrue(any("capture_frame_2" in e for e in summary["errors"]))
+            self.assertTrue((out / "capture_summary.json").is_file())
+            self.assertTrue((out / "sync_quality_report.json").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

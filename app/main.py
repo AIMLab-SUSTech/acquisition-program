@@ -25,6 +25,11 @@ from position_trace import PositionTraceRecorder
 from sync.pipeline import write_sync_outputs as write_sync_outputs_fn
 from pvt_trajectory import generate_flyscan
 from r2_paths import get_r2_info, load_r2, r2_cases
+from fly_geometry import (
+    uniform_fast_geometry,
+    slow_axis_grid,
+    check_axis_travel,
+)
 from laser_controller import LaserController, LaserError
 from shutter_controller import ShutterController, ShutterError
 from version import APP_VERSION, SOFTWARE_NAME
@@ -1036,14 +1041,13 @@ class FlyScanWorker(QThread):
                 speed = max(1e-4, self.speed_mm_s)
                 accel = max(0.01, self.accel_mm_s2)
                 guard = max(0.0, self.guard_mm)
-                d_acc = speed * speed / (2.0 * accel)
-                line_length = fast_range + 2.0 * (d_acc + guard)
-                cross_length = max(1e-6, self.slow_step_mm * self.slow_steps)
-                n_lines = max(1, int(self.slow_steps) + 1)
-                cross_positions = [
-                    -cross_length / 2.0 + k * self.slow_step_mm
-                    for k in range(n_lines)
-                ]
+                fast_geo = uniform_fast_geometry(fast_range, speed, accel, guard)
+                d_acc = fast_geo["accel_distance_mm"]
+                line_length = fast_geo["travel_mm"]
+                slow_grid = slow_axis_grid(self.slow_step_mm, self.slow_steps)
+                cross_length = slow_grid["span_mm"]
+                n_lines = slow_grid["lines"]
+                cross_positions = list(slow_grid["positions_mm"])
                 step = max(1e-6, self.slow_step_mm)
                 self.log_signal.emit(
                     f"匀速模式：匀速段 {fast_range:g} mm，加速段 {d_acc:.3f} mm/侧，"
@@ -1086,10 +1090,11 @@ class FlyScanWorker(QThread):
                     ):
                         lo, hi = limits_getter(ax_i)
                         if lo is not None and hi is not None:
-                            if ctr - half_span < float(lo) - 1e-4 or ctr + half_span > float(hi) + 1e-4:
+                            ok_limit, limit_msg = check_axis_travel(ctr, half_span, float(lo), float(hi))
+                            if not ok_limit:
                                 raise RuntimeError(
                                     f"{label}行程越界：当前 {ctr:.4f} ± {half_span:.4f} mm，"
-                                    f"软限位 {float(lo):.4f}..{float(hi):.4f} mm"
+                                    f"软限位 {float(lo):.4f}..{float(hi):.4f} mm；{limit_msg}"
                                 )
 
             # 被动记录：与扫描时序无关的高频位置轨迹（失败不影响扫描）
@@ -6815,7 +6820,9 @@ class LogicWindow(ModernUI):
                 "cleanup_result": getattr(latch_cleanup, "to_dict", lambda: latch_cleanup)(),
             },
             "calibration": {
+                "version": "uncalibrated-field-default",
                 "edge": "unknown", "latency_s": None, "calibrated": False,
+                "edge_known": False, "units_confirmed": False,
             },
             "limitations": [
                 "camera timestamp physical edge/latency not field-calibrated",

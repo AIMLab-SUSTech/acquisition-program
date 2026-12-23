@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -39,6 +40,23 @@ def _i(v, default=None):
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+def _parse_bool_text(v, default=None):
+    """Strict CSV boolean: True/False strings, not truthiness of 'False'."""
+    if isinstance(v, bool):
+        return v
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return default
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return bool(v)
+    if isinstance(v, str):
+        t = v.strip().lower()
+        if t in {"true", "1", "yes"}:
+            return True
+        if t in {"false", "0", "no"}:
+            return False
+    raise ValueError(f"invalid boolean: {v!r}")
 
 
 def normalize_frames(frames: Sequence[dict]) -> list[dict]:
@@ -73,10 +91,20 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
         rec["exposure_time_actual_s"] = _f(rec.get("exposure_time_actual_s"))
         rec["frame_time_rel_s"] = None
         rec["frame_interval_s"] = None
-        valid = raw.get("valid", raw.get("frame_valid", True))
-        rec["frame_valid"] = bool(valid)
-        rec["dropped_frame_flag"] = False
-        rec["status"] = str(rec.get("status") or "")
+        valid_raw = raw.get("valid", raw.get("frame_valid", True))
+        try:
+            rec["frame_valid"] = bool(_parse_bool_text(valid_raw, True))
+            rec["status"] = str(rec.get("status") or "")
+        except ValueError:
+            rec["frame_valid"] = False
+            rec["status"] = (str(rec.get("status") or "") + ";invalid_frame_valid_bool").strip(";")
+        try:
+            rec["dropped_frame_flag"] = bool(
+                _parse_bool_text(raw.get("dropped_frame_flag"), False)
+            )
+        except ValueError:
+            rec["dropped_frame_flag"] = True
+            rec["status"] = (rec["status"] + ";invalid_dropped_bool").strip(";")
         rec["line"] = _i(rec.get("line"))
         rec["direction"] = _i(rec.get("direction"))
         rec["segment"] = rec.get("segment") or ""
@@ -97,6 +125,10 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
                 rec["frame_time_rel_s"] = (
                     rec["frame_time_rel_s"] if False else float(ticks - _first_ticks(frames, pos))
                 ) / hz
+            if ticks is not None:
+                if hz is None or hz <= 0:
+                    rec["frame_valid"] = False
+                    rec["status"] = (rec["status"] + ";missing_or_invalid_clock_frequency").strip(";")
             if prev_ticks is not None:
                 dt = ticks - prev_ticks
                 if dt <= 0:
@@ -104,11 +136,11 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
                     rec["dropped_frame_flag"] = True
                     rec["status"] = (rec["status"] + ";non_increasing_timestamp").strip(";")
                 else:
-                    nominal = rec.get("nominal_frame_period_s")
-                    if raw.get("nominal_frame_period_s"):
+                    nominal = None
+                    if raw.get("nominal_frame_period_s") not in (None, ""):
                         nominal = _f(raw.get("nominal_frame_period_s"))
-                    elif raw.get("nominal_frame_period_s") is None:
-                        nominal = raw.get("frame_period_s")
+                    elif raw.get("frame_period_s") not in (None, ""):
+                        nominal = _f(raw.get("frame_period_s"))
                     if nominal and dt / hz > 1.5 * float(nominal):
                         rec["dropped_frame_flag"] = True
                         rec["status"] = (rec["status"] + ";interval_gt_1.5x").strip(";")
@@ -117,6 +149,9 @@ def normalize_frames(frames: Sequence[dict]) -> list[dict]:
             if ticks is None:
                 rec["frame_valid"] = False
                 rec["status"] = (rec["status"] + ";missing_ticks").strip(";")
+            if hz is None or hz <= 0:
+                rec["frame_valid"] = False
+                rec["status"] = (rec["status"] + ";missing_or_invalid_clock_frequency").strip(";")
 
         if rec["saved_index"] is not None:
             if prev_saved is not None and rec["saved_index"] != prev_saved + 1:
@@ -138,6 +173,12 @@ def _first_ticks(frames: Sequence[dict], pos: int):
 def normalize_latches(latches: Sequence[dict]) -> list[dict]:
     out = []
     for pos, raw in enumerate(latches):
+        try:
+            valid = bool(_parse_bool_text(raw.get("valid", True), True))
+            status = str(raw.get("status") or "")
+        except ValueError:
+            valid = False
+            status = (str(raw.get("status") or "") + ";invalid_valid_bool").strip(";")
         rec = {
             "latch_index": _i(raw.get("latch_index"), pos),
             "raw_x": raw.get("raw_x"),
@@ -145,9 +186,9 @@ def normalize_latches(latches: Sequence[dict]) -> list[dict]:
             "x_unit": raw.get("x_unit") or raw.get("units") or "controller_raw",
             "y_unit": raw.get("y_unit") or raw.get("units") or "controller_raw",
             "edge_state": raw.get("edge_state") or raw.get("edge") or "unknown",
-            "valid": bool(raw.get("valid", True)),
+            "valid": valid,
             "edge": raw.get("edge") or raw.get("edge_state") or "unknown",
-            "status": str(raw.get("status") or ""),
+            "status": status,
             "source": raw.get("source") or "xps_external_latch",
             "line": _i(raw.get("line")),
             "direction": _i(raw.get("direction")),
@@ -160,55 +201,228 @@ def normalize_latches(latches: Sequence[dict]) -> list[dict]:
     return out
 
 
-def validate_anchors(frames: list[dict], latches: list[dict], anchors: Sequence[dict] | None):
-    """Validate explicit first/last pairing anchors.
+def _strict_int(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str) and v.strip().lstrip("-").isdigit():
+        try:
+            return int(v.strip())
+        except ValueError:
+            return None
+    return None
 
-    Returns (delta, errors, used_anchors). A valid mapping needs explicit
-    anchors spanning both ends, consistent offset, and matching endpoints.
-    Count equality alone is never accepted.
+
+def _resolve_pairing_scope(frames, latches, pairing_scope):
+    """Return exact inclusive frame/latch index scope and exclusion evidence.
+
+    Without an explicit scope the full normalized frame/latch range is used;
+    anchors must sit at those true endpoints.  Excluding warm-up or dropped
+    prefixes requires an explicit scope plus non-empty ``exclusion_evidence``.
+    """
+    errors = []
+    if not frames or not latches:
+        return None, ["no_valid_records"]
+    f_min = min(int(r["frame_index"]) for r in frames)
+    f_max = max(int(r["frame_index"]) for r in frames)
+    l_min = min(int(r["latch_index"]) for r in latches)
+    l_max = max(int(r["latch_index"]) for r in latches)
+    if pairing_scope is None:
+        scope = {
+            "frame_start_index": f_min, "frame_end_index": f_max,
+            "latch_start_index": l_min, "latch_end_index": l_max,
+            "exclusion_evidence": "full normalized range; no records excluded",
+            "explicit": False,
+        }
+    else:
+        if not isinstance(pairing_scope, dict):
+            return None, ["invalid_pairing_scope"]
+        vals = {}
+        for src, dst in (
+            ("frame_start_index", "frame_start_index"),
+            ("frame_end_index", "frame_end_index"),
+            ("latch_start_index", "latch_start_index"),
+            ("latch_end_index", "latch_end_index"),
+        ):
+            val = _strict_int(pairing_scope.get(src))
+            if val is None:
+                errors.append(f"pairing_scope_{src}_missing_or_invalid")
+            vals[dst] = val
+        evidence = pairing_scope.get("exclusion_evidence")
+        if not isinstance(evidence, str) or not evidence.strip():
+            errors.append("pairing_scope_exclusion_evidence_missing")
+        if errors:
+            return None, errors
+        if (vals["frame_start_index"] < f_min or vals["frame_end_index"] > f_max
+                or vals["frame_start_index"] > vals["frame_end_index"]):
+            errors.append("pairing_scope_frame_range_invalid")
+        if (vals["latch_start_index"] < l_min or vals["latch_end_index"] > l_max
+                or vals["latch_start_index"] > vals["latch_end_index"]):
+            errors.append("pairing_scope_latch_range_invalid")
+        if errors:
+            return None, errors
+        scope = dict(vals)
+        scope["exclusion_evidence"] = evidence.strip()
+        scope["explicit"] = True
+    f_by = {int(r["frame_index"]): r for r in frames}
+    l_by = {int(r["latch_index"]): r for r in latches}
+    fs, fe = scope["frame_start_index"], scope["frame_end_index"]
+    ls, le = scope["latch_start_index"], scope["latch_end_index"]
+    if fs not in f_by or fe not in f_by:
+        errors.append("scope_frame_endpoint_missing")
+    elif not f_by[fs].get("frame_valid") or not f_by[fe].get("frame_valid"):
+        errors.append("scope_frame_endpoint_invalid")
+    if ls not in l_by or le not in l_by:
+        errors.append("scope_latch_endpoint_missing")
+    elif not l_by[ls].get("valid") or not l_by[le].get("valid"):
+        errors.append("scope_latch_endpoint_invalid")
+    if (fe - fs) != (le - ls):
+        errors.append("scope_endpoint_span_mismatch")
+    if errors:
+        return None, errors
+    return scope, []
+
+
+def validate_anchors(
+    frames: list[dict], latches: list[dict], anchors: Sequence[dict] | None,
+    pairing_scope: dict | None = None,
+):
+    """Strictly validate explicit start/end pairing evidence.
+
+    Requirements: unique frame/latch indices; all anchors exist and are valid;
+    non-empty evidence; exactly one start at true scope start and one end at
+    true scope end; optional internal anchors; consistent offset.  Count
+    equality, labels alone, missing/fake endpoints or duplicate anchors never
+    establish a mapping.
     """
     errors: list[str] = []
+    scope, scope_errors = _resolve_pairing_scope(frames, latches, pairing_scope)
+    if scope_errors:
+        errors.extend(scope_errors)
+        return None, errors, [], scope
     if not anchors:
-        return None, ["no_pairing_anchor_evidence"], []
+        return None, ["no_pairing_anchor_evidence"], [], scope
+    f_indices = [int(r["frame_index"]) for r in frames]
+    l_indices = [int(r["latch_index"]) for r in latches]
+    if any(b <= a for a, b in zip(f_indices, f_indices[1:])):
+        errors.append("frame_index_order_or_uniqueness_invalid")
+    if any(b <= a for a, b in zip(l_indices, l_indices[1:])):
+        errors.append("latch_index_order_or_uniqueness_invalid")
+    if errors:
+        return None, errors, [], scope
+    f_by = {int(r["frame_index"]): r for r in frames}
+    l_by = {int(r["latch_index"]): r for r in latches}
     parsed = []
-    for a in anchors:
-        fi = _i(a.get("frame_index"))
-        li = _i(a.get("latch_index"))
-        if fi is None or li is None:
-            errors.append("anchor_missing_index")
+    seen_f, seen_l = set(), set()
+    for raw in anchors:
+        if not isinstance(raw, dict):
+            errors.append("invalid_anchor_record")
             continue
-        parsed.append({"frame_index": fi, "latch_index": li, "kind": a.get("kind") or "anchor", "evidence": a.get("evidence") or ""})
+        fi = _strict_int(raw.get("frame_index"))
+        li = _strict_int(raw.get("latch_index"))
+        kind = str(raw.get("kind") or "").strip().lower()
+        evidence = raw.get("evidence")
+        if fi is None or li is None:
+            errors.append("anchor_missing_or_invalid_index")
+            continue
+        if kind not in {"start", "end", "anchor"}:
+            errors.append(f"anchor_invalid_kind:{kind or 'empty'}")
+        if not isinstance(evidence, str) or not evidence.strip():
+            errors.append(f"anchor_missing_evidence:{fi}:{li}")
+            evidence = ""
+        if fi in seen_f:
+            errors.append(f"duplicate_anchor_frame:{fi}")
+        if li in seen_l:
+            errors.append(f"duplicate_anchor_latch:{li}")
+        seen_f.add(fi)
+        seen_l.add(li)
+        f = f_by.get(fi)
+        l = l_by.get(li)
+        if f is None:
+            errors.append(f"anchor_frame_missing:{fi}")
+        elif not f.get("frame_valid"):
+            errors.append(f"anchor_frame_invalid:{fi}")
+        if l is None:
+            errors.append(f"anchor_latch_missing:{li}")
+        elif not l.get("valid"):
+            errors.append(f"anchor_latch_invalid:{li}")
+        parsed.append({
+            "frame_index": fi, "latch_index": li, "kind": kind,
+            "evidence": evidence.strip(),
+        })
     if len(parsed) < 2:
         errors.append("need_start_and_end_anchors")
-        return None, errors, parsed
-    deltas = {p["latch_index"] - p["frame_index"] for p in parsed}
-    if len(deltas) != 1:
-        errors.append("inconsistent_anchor_offset")
-        return None, errors, parsed
-    delta = next(iter(deltas))
-    valid_f = [r for r in frames if r.get("frame_valid")]
-    valid_l = [r for r in latches if r.get("valid")]
-    if not valid_f or not valid_l:
-        errors.append("no_valid_records")
-        return None, errors, parsed
-    f_min = min(r["frame_index"] for r in valid_f)
-    f_max = max(r["frame_index"] for r in valid_f)
-    l_min = min(r["latch_index"] for r in valid_l)
-    l_max = max(r["latch_index"] for r in valid_l)
-    kinds = {p["kind"] for p in parsed}
-    # require an anchor at both physical ends (start/end kinds or endpoint indices)
-    has_start = any(p["frame_index"] == f_min and p["latch_index"] == l_min for p in parsed) or "start" in kinds
-    has_end = any(p["frame_index"] == f_max and p["latch_index"] == l_max for p in parsed) or "end" in kinds
-    if not (has_start and has_end):
-        errors.append("anchors_do_not_cover_first_and_last")
-        return None, errors, parsed
-    return delta, errors, parsed
+    starts = [p for p in parsed if p["kind"] == "start"]
+    ends = [p for p in parsed if p["kind"] == "end"]
+    if len(starts) != 1:
+        errors.append("need_exactly_one_start_anchor")
+    if len(ends) != 1:
+        errors.append("need_exactly_one_end_anchor")
+    if starts and (starts[0]["frame_index"] != scope["frame_start_index"]
+                   or starts[0]["latch_index"] != scope["latch_start_index"]):
+        errors.append("start_anchor_not_at_scope_start")
+    if ends and (ends[0]["frame_index"] != scope["frame_end_index"]
+                 or ends[0]["latch_index"] != scope["latch_end_index"]):
+        errors.append("end_anchor_not_at_scope_end")
+    if parsed:
+        deltas = {p["latch_index"] - p["frame_index"] for p in parsed}
+        if len(deltas) != 1:
+            errors.append("inconsistent_anchor_offset")
+        ordered_f = sorted(parsed, key=lambda p: p["frame_index"])
+        if [p["frame_index"] for p in ordered_f] != sorted(p["frame_index"] for p in ordered_f):
+            errors.append("anchor_order_invalid")
+        # anchors must lie within the declared scope
+        for p in parsed:
+            if not (scope["frame_start_index"] <= p["frame_index"] <= scope["frame_end_index"]):
+                errors.append(f"anchor_frame_outside_scope:{p['frame_index']}")
+            if not (scope["latch_start_index"] <= p["latch_index"] <= scope["latch_end_index"]):
+                errors.append(f"anchor_latch_outside_scope:{p['latch_index']}")
+        if len(ordered_f) >= 2:
+            for a, b in zip(ordered_f, ordered_f[1:]):
+                if a["latch_index"] >= b["latch_index"]:
+                    errors.append("anchor_latch_order_not_increasing")
+    if errors:
+        return None, errors, parsed, scope
+    delta = parsed[0]["latch_index"] - parsed[0]["frame_index"]
+    return delta, [], parsed, scope
 
 
-def build_frame_latch_map(frames: list[dict], latches: list[dict], anchors=None):
-    delta, errors, used_anchors = validate_anchors(frames, latches, anchors)
+def _duplicate_indices(records, key):
+    seen, dup = set(), set()
+    for r in records:
+        v = r.get(key)
+        if v in seen:
+            dup.add(v)
+        seen.add(v)
+    return dup
+
+
+def build_frame_latch_map(
+    frames: list[dict], latches: list[dict], anchors=None,
+    pairing_scope: dict | None = None,
+):
+    delta, errors, used_anchors, scope = validate_anchors(
+        frames, latches, anchors, pairing_scope
+    )
     l_by_idx = {r["latch_index"]: r for r in latches}
+    f_by_idx = {r["frame_index"]: r for r in frames}
+    dup_f = _duplicate_indices(frames, "frame_index")
+    dup_l = _duplicate_indices(latches, "latch_index")
+    anchor_by_f = {p["frame_index"]: p for p in used_anchors}
     rows = []
+    trusted = False
+    prev_frame_index = None
+    extra_latch_indices = set()
+    if delta is not None and scope is not None:
+        expected_l = {
+            f["frame_index"] + delta for f in frames
+            if scope["frame_start_index"] <= f["frame_index"] <= scope["frame_end_index"]
+        }
+        for l in latches:
+            if (scope["latch_start_index"] <= l["latch_index"] <= scope["latch_end_index"]
+                    and l["latch_index"] not in expected_l):
+                extra_latch_indices.add(l["latch_index"])
     for f in frames:
         row = {
             "frame_index": f["frame_index"],
@@ -223,40 +437,117 @@ def build_frame_latch_map(frames: list[dict], latches: list[dict], anchors=None)
             "validity": "unpaired",
             "reason": "",
         }
+        fi = f["frame_index"]
         if delta is None:
             row["reason"] = ";".join(errors) or "no_pairing_evidence"
-        else:
-            l_idx = f["frame_index"] + delta
-            l = l_by_idx.get(l_idx)
-            if not f.get("frame_valid"):
-                row["latch_index"] = l_idx
-                row["pairing_basis"] = "anchored_offset"
-                row["reason"] = "camera_frame_invalid"
-            elif l is None:
-                row["latch_index"] = l_idx
-                row["reason"] = "missing_latch"
-            elif not l.get("valid"):
-                row["latch_index"] = l_idx
-                row["pairing_basis"] = "anchored_offset"
-                row["reason"] = "latch_invalid"
-            elif str(l.get("edge_state")).lower() in {"unknown", "", "none", "both"}:
-                row["latch_index"] = l_idx
-                row["pairing_basis"] = "anchored_offset"
-                row["reason"] = "edge_unknown"
+            rows.append(row)
+            continue
+        in_scope = scope["frame_start_index"] <= fi <= scope["frame_end_index"]
+        if not in_scope:
+            row["reason"] = "outside_pairing_scope"
+            rows.append(row)
+            continue
+        l_idx = fi + delta
+        l = l_by_idx.get(l_idx)
+        anchor = anchor_by_f.get(fi)
+        # A gap in frame numbering or an extra/unmatched latch breaks trust
+        # until the next explicit anchor.
+        if prev_frame_index is not None and fi != prev_frame_index + 1:
+            trusted = False
+        if any(l_idx - 1 < e < l_idx for e in extra_latch_indices) or (l is None and fi in anchor_by_f):
+            if fi not in anchor_by_f:
+                trusted = False
+        if fi in dup_f:
+            row["latch_index"] = l_idx
+            row["reason"] = "duplicate_frame_index"
+            trusted = False
+            rows.append(row)
+            prev_frame_index = fi
+            continue
+        is_anchor = anchor is not None
+        row_ok = True
+        reason = ""
+        if l is None:
+            row_ok = False
+            reason = "missing_latch"
+        elif l["latch_index"] in dup_l:
+            row_ok = False
+            reason = "duplicate_latch_index"
+        elif not f.get("frame_valid"):
+            row_ok = False
+            reason = "camera_frame_invalid"
+        elif not l.get("valid"):
+            row_ok = False
+            reason = "latch_invalid"
+        elif str(l.get("edge_state")).lower() in {"unknown", "", "none", "both"}:
+            row_ok = False
+            reason = "edge_unknown"
+        elif not trusted and not is_anchor:
+            row_ok = False
+            reason = "untrusted_after_previous_anomaly"
+        if is_anchor:
+            # Anchor already passed existence/validity/evidence checks.
+            if not row_ok and reason in {"untrusted_after_previous_anomaly"}:
+                row_ok = True
+                reason = ""
+            if row_ok:
+                trusted = True
+                row["pairing_basis"] = "anchor_evidence"
             else:
-                row["latch_index"] = l_idx
+                # An explicitly anchored row may be identity-known but cannot
+                # be valid if edge/position conditions above failed.
+                trusted = True if reason == "edge_unknown" else False
+        if row_ok:
+            row["latch_index"] = l_idx
+            row["match_valid"] = True
+            row["validity"] = "paired"
+            if is_anchor:
+                row["pairing_basis"] = "anchor_evidence"
+            else:
                 row["pairing_basis"] = "anchored_offset_with_edge"
-                row["match_valid"] = True
-                row["validity"] = "paired"
-                row["reason"] = ""
+            row["reason"] = ""
+        else:
+            row["latch_index"] = l_idx if l is not None else None
+            row["reason"] = reason or "unpaired"
+            if not is_anchor:
+                if reason not in {"untrusted_after_previous_anomaly"}:
+                    trusted = False
+            row["pairing_basis"] = "anchored_offset" if l is not None else "none"
         rows.append(row)
-    # latch coverage anomalies
-    if delta is not None:
-        frames_by_l = {f["frame_index"] + delta for f in frames}
-        for l in latches:
-            if l["latch_index"] not in frames_by_l:
-                pass
-    return rows, {"delta": delta, "errors": errors, "anchors": used_anchors}
+        prev_frame_index = fi
+    return rows, {
+        "delta": delta,
+        "errors": errors,
+        "anchors": used_anchors,
+        "scope": scope,
+        "extra_latch_indices": sorted(extra_latch_indices),
+        "duplicate_frame_indices": sorted(dup_f),
+        "duplicate_latch_indices": sorted(dup_l),
+    }
+
+
+def _finite_number(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _strict_bool(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return bool(v)
+    if isinstance(v, str):
+        t = v.strip().lower()
+        if t == "true":
+            return True
+        if t == "false":
+            return False
+    return None
 
 
 def estimate_motion_rows(
@@ -268,23 +559,26 @@ def estimate_motion_rows(
     velocity_by_frame: dict[int, dict] | None = None,
     trajectory_segments: Sequence[dict] | None = None,
 ):
-    """Per-frame motion estimates. Blank unless edge+latency calibrated.
+    """Per-frame motion estimates; explicit calibration is mandatory.
 
-    calibration supports:
-      {"calibrated": bool, "edge_known": bool, "edge": "start"|"end",
-       "latency_s": float, "x_scale_to_mm": float, "y_scale_to_mm": float,
-       "x_offset_mm":float, "y_offset_mm":float, "units_confirmed":bool}
-    velocity_by_frame maps frame_index -> {"vx":..., "vy":..., "ax":..., "ay":...,
-      "uniform": bool, "method": ...}.
+    Convention: X/Y are physical axes in mm/mm/s.  ``latency_s`` is
+    ``latch_time - target_exposure_edge_time``.  Let T be actual exposure
+    time and v the constant velocity.  With p = latch position:
+
+      start edge latch: t0 = -latency, start = p + v*t0, center = p+v*(t0+T/2), end = p+v*(t0+T)
+      end edge latch:   t0 = -T-latency, start = p + v*t0, center = p+v*(t0+T/2), end = p+v*(t0+T)
+
+    So end - start = v*T for both edges and zero/nonzero latency.
+
+    Required calibration keys: calibrated=true, edge_known=true,
+    units_confirmed=true, edge in {start,end}, latency_s (or
+    start_latency_s/end_latency_s for selected edge), x_scale_to_mm,
+    y_scale_to_mm, x_direction, y_direction, x_offset_mm, y_offset_mm.
+    Missing, non-finite or invalid values make the row invalid; explicit
+    zero latency/offset is accepted.  Velocity requires both vx and vy finite.
     """
     cal = calibration or {}
-    calibrated = bool(cal.get("calibrated") and cal.get("edge_known") and cal.get("units_confirmed"))
-    edge = cal.get("edge") or "unknown"
-    latency = _f(cal.get("latency_s"), 0.0) or 0.0
-    xs = _f(cal.get("x_scale_to_mm"), 1.0) or 1.0
-    ys = _f(cal.get("y_scale_to_mm"), 1.0) or 1.0
-    xo = _f(cal.get("x_offset_mm"), 0.0) or 0.0
-    yo = _f(cal.get("y_offset_mm"), 0.0) or 0.0
+    edge = str(cal.get("edge") or "unknown").strip().lower()
     l_by = {r["latch_index"]: r for r in latches}
     f_by = {r["frame_index"]: r for r in frames}
     vel = velocity_by_frame or {}
@@ -306,56 +600,103 @@ def estimate_motion_rows(
             continue
         f = f_by.get(m["frame_index"]) or {}
         l = l_by.get(m["latch_index"]) or {}
-        v = vel.get(m["frame_index"])
-        pos_x = _f(l.get("raw_x"))
-        pos_y = _f(l.get("raw_y"))
+        pos_x = _finite_number(l.get("raw_x"))
+        pos_y = _finite_number(l.get("raw_y"))
         if pos_x is None or pos_y is None:
-            rec["reason"] = "missing_latch_position"
+            rec["reason"] = "missing_or_nonfinite_latch_position"
             out.append(rec)
             continue
-        if not calibrated:
-            rec["reason"] = "edge_or_latency_or_units_not_calibrated"
-            out.append(rec)
-            continue
+        problems = []
+        if _strict_bool(cal.get("calibrated")) is not True:
+            problems.append("calibrated_not_true")
+        if _strict_bool(cal.get("edge_known")) is not True:
+            problems.append("edge_known_not_true")
+        if _strict_bool(cal.get("units_confirmed")) is not True:
+            problems.append("units_confirmed_not_true")
         if edge not in {"start", "end"}:
-            rec["reason"] = "edge_not_calibrated"
-            out.append(rec)
-            continue
-        if not v:
-            rec["reason"] = "no_velocity_reference"
-            out.append(rec)
-            continue
-        if not v.get("uniform", False):
-            rec["reason"] = "nonuniform_pvt_requires_feedback_or_local_fit"
-            rec["vx_mm_s"] = v.get("vx", "")
-            rec["vy_mm_s"] = v.get("vy", "")
-            rec["ax_mm_s2"] = v.get("ax", "")
-            rec["ay_mm_s2"] = v.get("ay", "")
-            out.append(rec)
-            continue
-        exp = _f(f.get("exposure_time_actual_s"))
-        if exp is None or exp < 0:
-            rec["reason"] = "missing_actual_exposure"
-            out.append(rec)
-            continue
-        px = pos_x * xs + xo
-        py = pos_y * ys + yo
-        vx = _f(v.get("vx"), 0.0) or 0.0
-        vy = _f(v.get("vy"), 0.0) or 0.0
-        if edge == "start":
-            sx, sy = px, py
-            cx, cy = px + vx * (exp / 2.0 + latency), py + vy * (exp / 2.0 + latency)
-            ex, ey = px + vx * (exp + latency), py + vy * (exp + latency)
+            problems.append("edge_not_start_or_end")
+        # Latency: selected-edge override, else common latency. Must be explicit.
+        raw_latency = None
+        edge_key = "start_latency_s" if edge == "start" else "end_latency_s"
+        if cal.get(edge_key) is not None:
+            raw_latency = cal.get(edge_key)
+        elif cal.get("latency_s") is not None:
+            raw_latency = cal.get("latency_s")
         else:
-            ex, ey = px, py
-            cx, cy = px - vx * (exp / 2.0 + latency), py - vy * (exp / 2.0 + latency)
-            sx, sy = px - vx * (exp + latency), py - vy * (exp + latency)
+            problems.append(f"missing_latency_s:{edge_key}/latency_s")
+        latency = _finite_number(raw_latency) if raw_latency is not None else None
+        if raw_latency is not None and (latency is None or latency < 0):
+            problems.append("invalid_latency_s")
+            latency = None
+        # Unit scale, direction, zero offset are all mandatory. Values may be
+        # explicitly 1/-1/0 but may not be silently defaulted.
+        for key in ("x_scale_to_mm", "y_scale_to_mm"):
+            if key not in cal or cal.get(key) is None:
+                problems.append(f"missing_{key}")
+        xs = _finite_number(cal.get("x_scale_to_mm"))
+        ys = _finite_number(cal.get("y_scale_to_mm"))
+        if xs is not None and xs <= 0:
+            problems.append("invalid_x_scale_to_mm")
+        if ys is not None and ys <= 0:
+            problems.append("invalid_y_scale_to_mm")
+        for key in ("x_direction", "y_direction"):
+            val = _finite_number(cal.get(key))
+            if val is None or val not in (-1.0, 1.0):
+                problems.append(f"missing_or_invalid_{key}")
+        for key in ("x_offset_mm", "y_offset_mm"):
+            if key not in cal or cal.get(key) is None:
+                problems.append(f"missing_{key}")
+        xo = _finite_number(cal.get("x_offset_mm"))
+        yo = _finite_number(cal.get("y_offset_mm"))
+        if "x_offset_mm" in cal and cal.get("x_offset_mm") is not None and xo is None:
+            problems.append("invalid_x_offset_mm")
+        if "y_offset_mm" in cal and cal.get("y_offset_mm") is not None and yo is None:
+            problems.append("invalid_y_offset_mm")
+        x_dir = _finite_number(cal.get("x_direction"))
+        y_dir = _finite_number(cal.get("y_direction"))
+        # Exposure
+        exp = _finite_number(f.get("exposure_time_actual_s"))
+        if exp is None or exp <= 0:
+            problems.append("missing_or_invalid_actual_exposure")
+        # Velocity components must both be explicitly present and finite.
+        v = vel.get(m["frame_index"])
+        vx = vy = None
+        if not isinstance(v, dict):
+            problems.append("no_velocity_reference")
+        else:
+            if _strict_bool(v.get("uniform")) is not True:
+                problems.append("nonuniform_pvt_requires_feedback_or_local_fit")
+            if "vx" not in v or "vy" not in v:
+                problems.append("missing_velocity_component")
+            vx = _finite_number(v.get("vx"))
+            vy = _finite_number(v.get("vy"))
+            if ("vx" in v and vx is None) or ("vy" in v and vy is None):
+                problems.append("nonfinite_velocity_component")
+        if problems:
+            rec["reason"] = ";".join(dict.fromkeys(problems))
+            out.append(rec)
+            continue
+        px = pos_x * xs * x_dir + xo
+        py = pos_y * ys * y_dir + yo
+        if edge == "start":
+            t0 = -latency
+        else:
+            t0 = -exp - latency
+        sx = px + vx * t0
+        sy = py + vy * t0
+        cx = px + vx * (t0 + exp / 2.0)
+        cy = py + vy * (t0 + exp / 2.0)
+        ex = px + vx * (t0 + exp)
+        ey = py + vy * (t0 + exp)
+        ax = _finite_number(v.get("ax"))
+        ay = _finite_number(v.get("ay"))
         rec.update({
             "start_x_mm": sx, "start_y_mm": sy,
             "center_x_mm": cx, "center_y_mm": cy,
             "end_x_mm": ex, "end_y_mm": ey,
             "vx_mm_s": vx, "vy_mm_s": vy,
-            "ax_mm_s2": _f(v.get("ax"), 0.0), "ay_mm_s2": _f(v.get("ay"), 0.0),
+            "ax_mm_s2": ax if ax is not None else "",
+            "ay_mm_s2": ay if ay is not None else "",
             "displacement_x_mm": vx * exp, "displacement_y_mm": vy * exp,
             "calibration_latency_s": latency, "method": "constant_velocity_edge_time",
             "motion_valid": True, "reason": "",
@@ -384,6 +725,7 @@ def write_sync_outputs(
     frames: Sequence[dict],
     latches: Sequence[dict] | None = None,
     anchors: Sequence[dict] | None = None,
+    pairing_scope: dict | None = None,
     calibration: dict | None = None,
     velocity_by_frame: dict[int, dict] | None = None,
     log_events: Sequence[dict] | None = None,
@@ -419,9 +761,11 @@ def write_sync_outputs(
             "segment": f.get("segment"), "validity": "not_applicable",
             "reason": "no_latch_in_camera_only_mode",
         } for f in fr]
-        anchor_info = {"delta": None, "errors": [], "anchors": []}
+        anchor_info = {"delta": None, "errors": [], "anchors": [], "scope": None}
     else:
-        mapping, anchor_info = build_frame_latch_map(fr, la, anchors)
+        mapping, anchor_info = build_frame_latch_map(
+            fr, la, anchors, pairing_scope
+        )
     estimates = estimate_motion_rows(
         fr, la, mapping, calibration=calibration,
         velocity_by_frame=velocity_by_frame,
@@ -443,13 +787,26 @@ def write_sync_outputs(
     if mode == "camera_timestamp_xps_latch":
         if len(fr) != len(la):
             errs.append("frame_latch_count_mismatch")
-        if anchor_info.get("delta") is None and "no_pairing_anchor_evidence" not in errs:
+        if anchor_info.get("delta") is None and not anchor_info.get("errors"):
             errs.append("no_pairing_anchor_evidence")
-        # coverage diagnostics, no truncation
+        for idx in anchor_info.get("extra_latch_indices") or []:
+            errs.append(f"extra_latch_index:{idx}")
+        for idx in anchor_info.get("duplicate_frame_indices") or []:
+            errs.append(f"duplicate_frame_index:{idx}")
+        for idx in anchor_info.get("duplicate_latch_indices") or []:
+            errs.append(f"duplicate_latch_index:{idx}")
+        # coverage diagnostics within the declared scope only; out-of-scope
+        # records are retained in raw CSV but explicitly excluded, not errors.
+        scope_info = anchor_info.get("scope") or {}
         frame_lat = {m["latch_index"] for m in mapping if m.get("latch_index") is not None}
         for l in la:
-            if l["latch_index"] not in frame_lat:
-                errs.append(f"latch_without_frame:{l['latch_index']}")
+            idx = l["latch_index"]
+            if scope_info and not (
+                scope_info.get("latch_start_index", idx) <= idx <= scope_info.get("latch_end_index", idx)
+            ):
+                continue
+            if idx not in frame_lat:
+                errs.append(f"latch_without_frame:{idx}")
     report = {
         "schema": "xps_camera_sync_quality_v1",
         "mode": mode,
@@ -466,8 +823,12 @@ def write_sync_outputs(
         "motion_estimates_valid": len(motion_valid),
         "frame_latch_count_match": len(fr) == len(la) if mode == "camera_timestamp_xps_latch" else None,
         "pairing_delta": anchor_info.get("delta"),
+        "pairing_scope": anchor_info.get("scope"),
         "anchor_count": len(anchor_info.get("anchors") or []),
         "anchors": anchor_info.get("anchors") or [],
+        "extra_latch_indices": anchor_info.get("extra_latch_indices") or [],
+        "duplicate_frame_indices": anchor_info.get("duplicate_frame_indices") or [],
+        "duplicate_latch_indices": anchor_info.get("duplicate_latch_indices") or [],
         "errors": errs,
         "conclusion": conclusion or (
             "paired_with_anchor_evidence" if paired and not errs else

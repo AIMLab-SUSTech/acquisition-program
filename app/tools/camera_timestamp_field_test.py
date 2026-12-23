@@ -1,0 +1,291 @@
+"""现场入口：仅相机时间戳模式，不连接 XPS / 不做运动。
+
+This entry is safe to review offline; running it opens only the Andor camera.
+It does NOT configure external latch, GPIO, XPS, motion, laser or shutter.
+Field use requires camera hardware only and operator approval.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import h5py
+import numpy as np
+
+APP_DIR = Path(__file__).resolve().parents[1]
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from sync.pipeline import write_sync_outputs
+
+
+def _stat(values):
+    if not values:
+        return {"n": 0, "min": None, "median": None, "max": None, "mean": None}
+    a = np.asarray(values, dtype=float)
+    return {
+        "n": int(a.size), "min": float(np.min(a)), "median": float(np.median(a)),
+        "max": float(np.max(a)), "mean": float(np.mean(a)),
+    }
+
+
+def capture_camera_only(
+    camera: Any,
+    out_dir: str | Path,
+    *,
+    frames: int = 10000,
+    period_ms: float = 11.73,
+    exposure_ms: float = 0.4,
+    width: int = 1024,
+    height: int = 1024,
+    save_h5_all: bool = False,
+    sample_count: int = 20,
+) -> dict:
+    """Capture frames using only the camera and write camera-only sync files."""
+    out = Path(out_dir)
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"output directory exists and is not empty: {out}")
+    out.mkdir(parents=True, exist_ok=True)
+    n_frames = max(1, int(frames))
+    period_s = max(1e-6, float(period_ms) / 1000.0)
+    exposure_s = max(1e-6, float(exposure_ms) / 1000.0)
+    h5_name = "camera_only_test.h5" if save_h5_all else "samples.h5"
+    h5_path = out / h5_name
+    if save_h5_all:
+        need = int(n_frames) * int(width) * int(height) * 2
+        free = shutil.disk_usage(out).free
+        if free < need * 1.05 + 512 * 1024 * 1024:
+            raise RuntimeError(
+                f"磁盘空间不足: free={free}, estimated_need={need}, dir={out}"
+            )
+
+    errors: list[str] = []
+    records: list[dict] = []
+    samples: list[tuple[int, np.ndarray]] = []
+    h5 = None
+    dataset = None
+    info_before = None
+    try:
+        info = camera.metadata_info() if hasattr(camera, "metadata_info") else {}
+        info = camera.set_metadata_enabled(True)
+        info_before = dict(camera.metadata_info()) if hasattr(camera, "metadata_info") else dict(info)
+        if not info_before.get("metadata_enabled_readback") or not info_before.get("metadata_timestamp_readback"):
+            raise RuntimeError("MetadataEnable/MetadataTimestamp 回读失败")
+        if hasattr(camera, "set_roi"):
+            roi = camera.set_roi(int(width), int(height), 0, 0)
+            roi_w = int(roi.get("width", width))
+            roi_h = int(roi.get("height", height))
+        else:
+            roi = {}
+            roi_w, roi_h = int(width), int(height)
+        camera.set_ex_time(exposure_s)
+        camera.set_frame_period(period_s)
+        camera.reset_timing_session()
+        camera.set_trigger_mode("continuous")
+        if save_h5_all:
+            h5 = h5py.File(h5_path, "w")
+            dataset = h5.create_dataset(
+                "data", shape=(0, roi_h, roi_w), maxshape=(None, roi_h, roi_w),
+                dtype=np.uint16, chunks=(1, roi_h, roi_w),
+            )
+            h5.attrs["frame_index"] = "camera receive index"
+            h5.attrs["unit"] = "uint16 ADU"
+        image_shape = None
+        t_wall0 = time.perf_counter()
+        for i in range(n_frames):
+            try:
+                img = camera.read_newest_image()
+                timing = getattr(camera, "last_timing", None)
+                if not isinstance(timing, dict):
+                    raise RuntimeError("camera.last_timing missing")
+                img = np.asarray(img)
+                if img.ndim != 2:
+                    raise RuntimeError(f"unexpected image shape: {img.shape}")
+                image_shape = [int(img.shape[0]), int(img.shape[1])]
+                rec = {
+                    "frame_index": int(timing["frame_index"]),
+                    "camera_timestamp_ticks": int(timing["camera_timestamp_ticks"]),
+                    "camera_timestamp_frequency": float(timing["camera_timestamp_frequency"]),
+                    "host_perf_counter_ns": int(timing["host_perf_counter_ns"]),
+                    "exposure_time_actual_s": float(timing["exposure_time_actual_s"]),
+                    "frame_valid": bool(timing.get("frame_valid", True)),
+                    "dropped_frame_flag": bool(timing.get("dropped_frame_flag", False)),
+                    "status": "",
+                    "segment": f"camera_only:{timing.get('segment', 0)}",
+                    "saved_index": None,
+                    "filename": "",
+                }
+                if save_h5_all:
+                    if dataset is None:
+                        raise RuntimeError("H5 dataset not initialized")
+                    if img.shape != (roi_h, roi_w):
+                        raise RuntimeError(f"unexpected frame shape {img.shape}, expected {(roi_h, roi_w)}")
+                    row = int(dataset.shape[0])
+                    dataset.resize(row + 1, axis=0)
+                    dataset[row] = img.astype(np.uint16, copy=False)
+                    rec["saved_index"] = row
+                    rec["filename"] = f"{h5_name}#row={row}"
+                else:
+                    if len(samples) < max(0, int(sample_count)) and (
+                        i == 0 or (i % max(1, n_frames // max(1, int(sample_count))) == 0)
+                    ):
+                        k = len(samples)
+                        samples.append((int(timing["frame_index"]), img.astype(np.uint16, copy=True)))
+                        rec["saved_index"] = k
+                        rec["filename"] = f"{h5_name}#row={k}"
+                records.append(rec)
+            except Exception as exc:
+                errors.append(f"capture_frame_{i}: {exc}")
+                break
+        elapsed = time.perf_counter() - t_wall0
+        if h5 is not None:
+            h5.attrs["camera_metadata"] = json.dumps(info_before, ensure_ascii=False)
+            h5.close()
+            h5 = None
+        if not save_h5_all:
+            with h5py.File(h5_path, "w") as f:
+                d = f.create_dataset(
+                    "data", shape=(len(samples), roi_h, roi_w),
+                    dtype=np.uint16,
+                )
+                ticks = np.empty(len(samples), dtype=np.uint64)
+                for k, (fi, img) in enumerate(samples):
+                    d[k] = img
+                    tick = next(
+                        (r["camera_timestamp_ticks"] for r in records if r["frame_index"] == fi),
+                        0,
+                    )
+                    ticks[k] = np.uint64(tick)
+                f.create_dataset("camera_timestamp_ticks", data=ticks)
+                f.create_dataset("frame_index", data=np.asarray([x[0] for x in samples], dtype=np.int64))
+                f.attrs["note"] = "sample-only; all frame timings are in camera_frames.csv"
+        # Actual readback after setup / capture must be explicit.
+        try:
+            info_after = camera.metadata_info()
+        except Exception as exc:
+            info_after = {"readback_error": str(exc)}
+            errors.append(f"metadata_info_after: {exc}")
+        try:
+            camera.stop_acquisition()
+        except Exception as exc:
+            errors.append(f"stop_acquisition: {exc}")
+        tick_intervals = []
+        for a, b in zip(records, records[1:]):
+            if a.get("camera_timestamp_frequency"):
+                tick_intervals.append(
+                    (b["camera_timestamp_ticks"] - a["camera_timestamp_ticks"])
+                    / a["camera_timestamp_frequency"]
+                )
+        valid = [r for r in records if r.get("frame_valid")]
+        gaps = [r for r in records if r.get("dropped_frame_flag")]
+        actual_period = None
+        try:
+            actual_period = float(camera.get_frame_period())
+        except Exception:
+            pass
+        config = {
+            "software_version": "1.4.35",
+            "sync_mode": "camera_timestamp",
+            "field_test_entry": "camera_only_no_xps_no_motion",
+            "requested": {
+                "frames": n_frames, "period_ms": period_ms,
+                "exposure_ms": exposure_ms, "width": width, "height": height,
+                "save_h5_all": bool(save_h5_all), "sample_count": int(sample_count),
+            },
+            "roi_returned": roi,
+            "camera_info_before": info_before,
+            "camera_info_after": info_after,
+            "actual_frame_period_s": actual_period,
+            "image_shape": image_shape,
+            "elapsed_capture_s": elapsed,
+            "h5_file": h5_name,
+            "errors": errors,
+        }
+        try:
+            report = write_sync_outputs(
+                out, mode="camera_timestamp", config=config,
+                frames=records, nominal_frame_period_s=period_s,
+                errors=errors,
+                conclusion="camera_timestamp_field_capture",
+            )
+        except Exception as exc:
+            errors.append(f"sync_write: {exc}")
+            report = {"mode": "camera_timestamp", "errors": list(errors)}
+        summary = {
+            "schema": "camera_only_field_capture_v1",
+            "out_dir": str(out.resolve()),
+            "requested_frames": n_frames,
+            "received_frames": len(records),
+            "saved_frames": sum(1 for r in records if r.get("saved_index") is not None),
+            "timestamp_valid_frames": len(valid),
+            "drop_flags": len(gaps),
+            "period_actual_s": actual_period,
+            "tick_interval_s": _stat(tick_intervals),
+            "elapsed_capture_s": elapsed,
+            "achieved_fps": (len(records) / elapsed) if elapsed > 0 else None,
+            "h5_file": h5_name,
+            "errors": errors,
+            "sync_report": report,
+            "safety": "camera only; no XPS/latch/motion/laser/shutter configured",
+        }
+        (out / "capture_summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return summary
+    finally:
+        if h5 is not None:
+            try:
+                h5.close()
+            except Exception:
+                pass
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Camera-only timestamp field capture; no XPS/motion")
+    ap.add_argument("--out", required=True, help="new local output directory")
+    ap.add_argument("--frames", type=int, default=10000)
+    ap.add_argument("--period-ms", type=float, default=11.73)
+    ap.add_argument("--exposure-ms", type=float, default=0.4)
+    ap.add_argument("--width", type=int, default=1024)
+    ap.add_argument("--height", type=int, default=1024)
+    ap.add_argument("--serial", default=None, help="camera serial (optional)")
+    ap.add_argument("--save-h5-all", action="store_true",
+                    help="save all frames to HDF5 (check disk space first)")
+    ap.add_argument("--sample-count", type=int, default=20)
+    ap.add_argument("--cooling", action="store_true", help="enable sensor cooling (default off)")
+    args = ap.parse_args(argv)
+    from hardware.Andor.andor_camera import AndorCamera
+
+    camera = None
+    try:
+        camera = AndorCamera(
+            serial_number=args.serial,
+            exposure_s=max(1e-6, args.exposure_ms / 1000.0),
+            cooling=args.cooling,
+        )
+        result = capture_camera_only(
+            camera, args.out, frames=args.frames, period_ms=args.period_ms,
+            exposure_ms=args.exposure_ms, width=args.width, height=args.height,
+            save_h5_all=args.save_h5_all, sample_count=args.sample_count,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if not result.get("errors") else 2
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if camera is not None:
+            try:
+                camera.close()
+            except Exception:
+                pass
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
