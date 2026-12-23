@@ -1412,7 +1412,11 @@ def write_sync_outputs(
         "camera_frames_unsaved": sum(1 for f in fr if f.get("saved_index") is None),
         "camera_frames_reconstructable": storage_info.get("frames_reconstructable", 0),
         "camera_frames_h5_verified": storage_info.get("frames_h5_verified", 0),
-        "camera_frames_export_ready": storage_info.get("frames_export_ready", 0),
+        "camera_frames_export_ready": (
+            sum(1 for m in mapping if m.get("export_ready"))
+            if mode == "camera_timestamp_xps_latch"
+            else storage_info.get("frames_export_ready", 0)
+        ),
         "camera_frames_storage_invalid": sum(
             1 for f in fr if f.get("saved_index") is not None and not f.get("storage_valid")
         ),
