@@ -12,7 +12,6 @@ from .pipeline import (
     normalize_latches,
     write_sync_outputs,
 )
-from .offline_process import process_offline
 from .xps_latch import (
     LATCH_ROWS_HAVE_TIMESTAMP,
     MAX_EXTERNAL_GATHERING_POINTS,
@@ -46,7 +45,6 @@ __all__ = [
     "normalize_frames",
     "normalize_latches",
     "estimate_motion_rows",
-    "process_offline",
     "LATCH_ROWS_HAVE_TIMESTAMP",
     "MAX_EXTERNAL_GATHERING_POINTS",
     "MAX_EXTERNAL_GATHERING_TYPES",
