@@ -287,7 +287,7 @@ def annotate_frame_storage(frames: list[dict]) -> dict:
             reasons.append("missing_original_filename")
         h5_status = str(f.get("h5_validation_status") or "")
         if f.get("h5_file_verified") is False and h5_status not in {"", "not_available"}:
-            reasons.append("h5_" + h5_status)
+            reasons.append(h5_status if h5_status.startswith("h5_") else "h5_" + h5_status)
         f["storage_valid"] = not reasons
         f["storage_reason"] = ";".join(reasons)
         if reasons:
