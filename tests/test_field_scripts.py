@@ -1,8 +1,12 @@
+import contextlib
+import io
+import json
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -12,11 +16,269 @@ for p in (str(APP_DIR), str(TOOLS_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from laser_camera_field_common import frame_row  # noqa: E402
+from laser_camera_field_common import configure_camera, frame_row  # noqa: E402
 from global_formal_param_check import timing_validation  # noqa: E402
 import darkfield_recovery_test  # noqa: E402
 import global_formal_param_check  # noqa: E402
+import laser_camera_field_common as field_common  # noqa: E402
 import post_off_frame_stats  # noqa: E402
+
+
+class FastDeadline:
+    def __init__(self, max_total_s):
+        self.limit = float(max_total_s)
+
+    def check(self, stage):
+        return None
+
+    def sleep(self, seconds, stage):
+        return None
+
+    def elapsed_s(self):
+        return 0.0
+
+    def remaining_s(self):
+        return self.limit
+
+
+class RecordingDeadline(FastDeadline):
+    instances = []
+
+    def __init__(self, max_total_s):
+        super().__init__(max_total_s)
+        self.sleeps = []
+        RecordingDeadline.instances.append(self)
+
+    def sleep(self, seconds, stage):
+        self.sleeps.append(float(seconds))
+
+
+class StageTimeoutDeadline(FastDeadline):
+    def __init__(self, max_total_s):
+        super().__init__(max_total_s)
+        self._raised = False
+
+    def check(self, stage):
+        if not self._raised and "before power step" in str(stage):
+            self._raised = True
+            raise field_common.DeadlineExceeded(f"simulated timeout at {stage}")
+
+    def elapsed_s(self):
+        return self.limit + 1.0 if self._raised else 0.0
+
+
+class FakeLaser:
+    def __init__(
+        self,
+        *,
+        zero_ok=True,
+        zero_raises_after_on=False,
+        off_plan=None,
+        on_ok=True,
+        bad_steps=(),
+    ):
+        self.zero_ok = zero_ok
+        self.zero_raises_after_on = zero_raises_after_on
+        self.off_plan = list(off_plan) if off_plan is not None else []
+        self.on_ok = on_ok
+        self.bad_steps = set(bad_steps)
+        self.calls = []
+        self.on_calls = 0
+        self.off_calls = 0
+        self.power = None
+        self.power_requested = None
+        self.power_query_valid = False
+        self.last_power_transaction = None
+        self.last_transaction = None
+
+    def connect(self, port):
+        self.calls.append(("connect", port))
+
+    def close(self):
+        self.calls.append(("close",))
+
+    def set_power(self, percent):
+        percent = int(round(percent))
+        self.calls.append(("set_power", percent))
+        if percent == 0 and self.zero_raises_after_on and self.on_calls > 0:
+            self.last_power_transaction = {"requested": 0, "simulated_error": True}
+            raise TimeoutError("simulated zero timeout")
+        self.power_requested = percent
+        self.last_power_transaction = {"requested": percent}
+        if percent in self.bad_steps:
+            self.power_query_valid = False
+            return percent
+        if percent == 0 and not self.zero_ok:
+            self.power = 0
+            self.power_query_valid = False
+            return percent
+        self.power = percent
+        self.power_query_valid = True
+        return percent
+
+    def laser_on(self, verify=True):
+        self.calls.append(("laser_on",))
+        self.on_calls += 1
+        self.last_transaction = {"action": "laser_on"}
+        return self.on_ok
+
+    def laser_off(self, verify=True):
+        self.calls.append(("laser_off",))
+        self.off_calls += 1
+        self.last_transaction = {"action": "laser_off"}
+        if self.off_plan:
+            outcome = self.off_plan.pop(0)
+            if outcome == "raise":
+                raise TimeoutError("simulated laser_off timeout")
+            return bool(outcome)
+        return True
+
+
+class FakeCamera:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.start_called = False
+        self.stop_called = False
+        self.closed = False
+
+    def start_acquisition(self):
+        self.start_called = True
+
+    def stop_acquisition(self):
+        self.stop_called = True
+
+    def close(self):
+        self.closed = True
+
+
+class FakeCapture:
+    def __init__(self, error_phases=(), stop_raises=False):
+        self.error_phases = set(error_phases)
+        self.stop_raises = stop_raises
+        self.rows = []
+        self.errors = []
+        self.phases = []
+        self.stop_called = False
+
+    def start(self):
+        return None
+
+    def _row(self, phase, mean, maximum):
+        return {
+            "host_monotonic_ns": field_common.monotonic_ns(),
+            "phase": phase,
+            "pixel_mean": float(mean),
+            "pixel_max": int(maximum),
+            "count_ge_500": 1 if maximum >= 500 else 0,
+            "count_ge_1000": 1 if maximum >= 1000 else 0,
+            "frame_index": len(self.rows),
+            "camera_timestamp_ticks": len(self.rows),
+            "camera_timestamp_s": 0.0,
+        }
+
+    def set_phase(self, phase):
+        self.phases.append(phase)
+        if phase == "baseline_off":
+            self.rows.append(self._row(phase, 100.0, 120))
+        elif phase == "laser_on_pre_off":
+            self.rows.append(self._row(phase, 300.0, 1000))
+        elif phase == "post_off_window":
+            self.rows.append(self._row(phase, 110.0, 200))
+        if phase in self.error_phases:
+            self.errors.append(f"simulated capture error at {phase}")
+
+    def snapshot(self):
+        return list(self.rows)
+
+    def stop(self):
+        self.stop_called = True
+        if self.stop_raises:
+            raise RuntimeError("simulated camera thread stop error")
+
+
+class FakeRoiCamera:
+    def __init__(self, x0, y0, full_w=2560, full_h=2160):
+        self.actual_x0 = x0
+        self.actual_y0 = y0
+        self.full_w = full_w
+        self.full_h = full_h
+        self.shutter = "Global"
+        self.exposure = 0.0004
+        self.period = 0.01173
+
+    def shutter_modes(self):
+        return ["Global", "Rolling"]
+
+    def set_shutter_mode(self, mode):
+        self.shutter = mode
+        return mode
+
+    def shutter_mode(self):
+        return self.shutter
+
+    def info(self):
+        return {"width": self.full_w, "height": self.full_h}
+
+    def set_roi(self, width, height, off_x, off_y):
+        return {
+            "width": int(width),
+            "height": int(height),
+            "x0": self.actual_x0,
+            "y0": self.actual_y0,
+        }
+
+    def set_ex_time(self, seconds):
+        self.exposure = float(seconds)
+
+    def set_frame_period(self, seconds):
+        self.period = float(seconds)
+
+    def set_trigger_mode(self, mode):
+        return None
+
+    def set_metadata_enabled(self, enabled):
+        return None
+
+    def metadata_info(self):
+        return {
+            "metadata_enabled_readback": True,
+            "metadata_timestamp_readback": True,
+            "exposure_time_readback_s": self.exposure,
+        }
+
+    def reset_timing_session(self):
+        return None
+
+    def get_frame_period(self):
+        return self.period
+
+
+class FakeDarkfieldCapture:
+    """Patch target for darkfield capture_for tests."""
+
+    def __init__(self, bright_means, dark_mean=100.0, ticker=None):
+        self.bright_means = list(bright_means)
+        self.dark_mean = float(dark_mean)
+        self.ticker = ticker if ticker is not None else field_common.monotonic_ns
+
+    def __call__(self, camera, seconds, phase, rows, deadline=None):
+        if "bright" in phase:
+            cycle = int(str(phase).split("_")[1])
+            mean = self.bright_means[cycle - 1]
+        else:
+            mean = self.dark_mean
+        rows.append({
+            "host_monotonic_ns": self.ticker(),
+            "phase": phase,
+            "pixel_mean": float(mean),
+            "pixel_max": int(max(1000, mean * 2)),
+            "count_ge_500": 1 if mean >= 500 else 0,
+            "count_ge_1000": 1 if mean >= 500 else 0,
+            "frame_index": len(rows),
+            "camera_timestamp_ticks": len(rows),
+            "camera_timestamp_s": 0.0,
+        })
+        return 1
 
 
 class FieldScriptHelperTests(unittest.TestCase):
@@ -82,6 +344,382 @@ class FieldScriptHelperTests(unittest.TestCase):
             )
             for target in targets:
                 self.assertFalse(target.exists())
+
+
+class FieldScriptSafetyTests(unittest.TestCase):
+    def _run_post(self, out, *, laser, capture, deadline_cls=FastDeadline, extra=None):
+        args = [
+            "--out", str(out),
+            "--execute", "--allow-laser-on",
+            "--power", "80",
+            "--baseline-s", "0", "--pre-on-s", "0", "--post-off-s", "0",
+            "--max-total-s", "600",
+        ]
+        if extra:
+            args.extend(extra)
+        with mock.patch.object(post_off_frame_stats, "Deadline", deadline_cls), \
+             mock.patch.object(post_off_frame_stats, "configure_camera",
+                               lambda *a, **k: {"roi": {"width": 1024, "height": 1024}}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = post_off_frame_stats.main(
+                    args,
+                    camera_factory=lambda **kwargs: FakeCamera(),
+                    laser_factory=lambda: laser,
+                    capture_factory=lambda cam: capture,
+                )
+        summary = json.loads((Path(out) / "summary.json").read_text(encoding="utf-8"))
+        return rc, summary
+
+    def _run_dark(self, out, *, laser, capture_fn, deadline_cls=FastDeadline,
+                  mode="power_zero", cycles=1, extra=None):
+        args = [
+            "--out", str(out),
+            "--execute", "--allow-laser-on",
+            "--power", "80", "--cycles", str(cycles), "--mode", mode,
+            "--dark-s", "0", "--bright-s", "0", "--settle-s", "0",
+            "--max-total-s", "600",
+        ]
+        if extra:
+            args.extend(extra)
+        with mock.patch.object(darkfield_recovery_test, "Deadline", deadline_cls), \
+             mock.patch.object(darkfield_recovery_test, "configure_camera",
+                               lambda *a, **k: {"roi": {"width": 1024, "height": 1024}}), \
+             mock.patch.object(darkfield_recovery_test, "capture_for", capture_fn):
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = darkfield_recovery_test.main(
+                    args,
+                    camera_factory=lambda **kwargs: FakeCamera(),
+                    laser_factory=lambda: laser,
+                )
+        summary = json.loads((Path(out) / "summary.json").read_text(encoding="utf-8"))
+        return rc, summary
+
+    def test_initial_zero_missing_blocks_open_for_both_entries(self):
+        for entry in ("post", "dark"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser(zero_ok=False)
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture()
+                    )
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0]),
+                    )
+                self.assertNotEqual(rc, 0)
+                self.assertNotIn(("laser_on",), laser.calls)
+                self.assertFalse(summary["run_completed"])
+                self.assertFalse(summary["ok"])
+                self.assertFalse(summary["checks"]["safety"]["initial_off_zero"])
+
+    def test_initial_off_failure_blocks_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            laser = FakeLaser(off_plan=[False])
+            rc, summary = self._run_dark(
+                Path(tmp) / "out", laser=laser,
+                capture_fn=FakeDarkfieldCapture([200.0]),
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertNotIn(("laser_on",), laser.calls)
+            self.assertFalse(summary["checks"]["safety"]["initial_off_zero"])
+
+    def test_shared_independent_off_survives_zero_and_log_errors(self):
+        laser = FakeLaser(zero_raises_after_on=True)
+        laser.laser_on()
+        result = field_common.independent_off(laser, "test_cleanup")
+        self.assertEqual(laser.off_calls, 1)
+        self.assertFalse(result["zero_confirmed"])
+        self.assertTrue(result["off_confirmed"])
+        self.assertIn("simulated zero timeout", result["zero_error"])
+
+        laser2 = FakeLaser()
+        with mock.patch.object(field_common, "power_transaction_summary",
+                               side_effect=RuntimeError("log serialize")), \
+             mock.patch.object(field_common, "transaction_summary",
+                               side_effect=RuntimeError("log serialize")):
+            result2 = field_common.independent_off(laser2, "log_failure")
+        self.assertEqual(laser2.off_calls, 1)
+        self.assertIn("serialization_error", result2["power_transaction"])
+        self.assertIn("serialization_error", result2["off_transaction"])
+
+    def test_persistent_zero_exception_after_on_still_off_both_entries(self):
+        for entry in ("post", "dark"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser(zero_raises_after_on=True)
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture()
+                    )
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0]),
+                    )
+                self.assertNotEqual(rc, 0)
+                self.assertGreaterEqual(laser.off_calls, 2)
+                self.assertEqual(laser.on_calls, 1)
+                self.assertFalse(summary["ok"])
+                self.assertIn("simulated zero timeout", summary.get("error", ""))
+
+    def test_cleanup_confirmation_failure_reflected_in_ok_and_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            laser = FakeLaser(off_plan=[True, True, False])
+            rc, summary = self._run_post(
+                Path(tmp) / "post", laser=laser, capture=FakeCapture()
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(summary["ok"])
+            self.assertFalse(summary["checks"]["safety"]["final_cleanup"])
+        with tempfile.TemporaryDirectory() as tmp:
+            laser = FakeLaser(off_plan=[True, False])
+            rc, summary = self._run_dark(
+                Path(tmp) / "dark", laser=laser,
+                capture_fn=FakeDarkfieldCapture([200.0]),
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(summary["ok"])
+            self.assertFalse(summary["checks"]["safety"]["final_cleanup"])
+        with tempfile.TemporaryDirectory() as tmp:
+            laser = FakeLaser(off_plan=[True, True, "raise"])
+            rc, summary = self._run_post(
+                Path(tmp) / "post", laser=laser, capture=FakeCapture()
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(summary["ok"])
+            self.assertIn("simulated laser_off timeout", summary.get("final_cleanup_error", ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            laser = FakeLaser(off_plan=[True, "raise"])
+            rc, summary = self._run_dark(
+                Path(tmp) / "dark", laser=laser,
+                capture_fn=FakeDarkfieldCapture([200.0]),
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(summary["ok"])
+            self.assertIn("simulated laser_off timeout", summary.get("final_cleanup_error", ""))
+
+    def test_normal_post_off_order_ramps_after_on_with_two_second_dwells(self):
+        laser = FakeLaser()
+        capture = FakeCapture()
+        RecordingDeadline.instances.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, summary = self._run_post(
+                Path(tmp) / "out", laser=laser, capture=capture,
+                deadline_cls=RecordingDeadline,
+            )
+        self.assertEqual(rc, 0, summary.get("error"))
+        calls = laser.calls
+        on_index = calls.index(("laser_on",))
+        before_on_nonzero = [
+            c for c in calls[:on_index]
+            if c[0] == "set_power" and c[1] != 0
+        ]
+        self.assertEqual(before_on_nonzero, [])
+        ramp = [
+            c[1] for c in calls[on_index:]
+            if c[0] == "set_power" and c[1] != 0
+        ]
+        self.assertEqual(ramp, [30, 50, 80])
+        self.assertGreaterEqual(
+            sum(1 for s in RecordingDeadline.instances[-1].sleeps if abs(s - 2.0) < 1e-9),
+            4,
+        )
+
+    def test_normal_darkfield_up_down_order_with_two_second_dwells(self):
+        laser = FakeLaser()
+        RecordingDeadline.instances.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, summary = self._run_dark(
+                Path(tmp) / "out", laser=laser,
+                capture_fn=FakeDarkfieldCapture([200.0]),
+                deadline_cls=RecordingDeadline,
+            )
+        self.assertEqual(rc, 0, summary.get("error"))
+        calls = laser.calls
+        on_index = calls.index(("laser_on",))
+        self.assertEqual(
+            [c for c in calls[:on_index] if c[0] == "set_power" and c[1] != 0],
+            [],
+        )
+        powers = [
+            c[1] for c in calls[on_index:]
+            if c[0] == "set_power" and c[1] != 0
+        ]
+        self.assertEqual(powers, [30, 50, 80, 50, 30])
+        self.assertGreaterEqual(
+            sum(1 for s in RecordingDeadline.instances[-1].sleeps if abs(s - 2.0) < 1e-9),
+            7,
+        )
+
+    def test_ramp_dwell_below_two_seconds_rejected(self):
+        for module in (post_off_frame_stats, darkfield_recovery_test):
+            with self.subTest(module=module.__name__), \
+                 tempfile.TemporaryDirectory() as tmp, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                args = ["--out", str(Path(tmp) / "out"), "--power", "80",
+                        "--ramp-dwell-s", "1.9"]
+                with self.assertRaises(SystemExit):
+                    module.main(args)
+
+    def test_bad_ramp_readback_blocks_further_ramp_and_cleans_up(self):
+        for entry in ("post", "dark"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser(bad_steps={50})
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture()
+                    )
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0]),
+                    )
+                self.assertNotEqual(rc, 0)
+                self.assertNotIn(("set_power", 80), laser.calls)
+                self.assertGreaterEqual(laser.off_calls, 1)
+                self.assertFalse(summary["ok"])
+
+    def test_camera_thread_error_and_stop_error_do_not_skip_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            laser = FakeLaser()
+            capture = FakeCapture(error_phases={"laser_on_pre_off"})
+            rc, summary = self._run_post(
+                Path(tmp) / "out", laser=laser, capture=capture
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertGreaterEqual(laser.off_calls, 1)
+            self.assertIn("camera capture error", summary.get("error", ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            laser = FakeLaser()
+            capture = FakeCapture(stop_raises=True)
+            rc, summary = self._run_post(
+                Path(tmp) / "out", laser=laser, capture=capture
+            )
+            self.assertNotEqual(rc, 0)
+            self.assertGreaterEqual(laser.off_calls, 1)
+            self.assertIn("camera thread stop error", summary.get("capture_stop_error", ""))
+            self.assertFalse(summary["ok"])
+
+    def test_timeout_stops_ramp_and_still_attempts_off(self):
+        for entry in ("post", "dark"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser()
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture(),
+                        deadline_cls=StageTimeoutDeadline,
+                    )
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0]),
+                        deadline_cls=StageTimeoutDeadline,
+                    )
+                self.assertNotEqual(rc, 0)
+                self.assertGreaterEqual(laser.off_calls, 1)
+                self.assertIn("simulated timeout", summary.get("error", ""))
+                self.assertFalse(summary["ok"])
+
+    def test_no_bright_response_is_run_complete_but_experiment_invalid(self):
+        laser = FakeLaser()
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, summary = self._run_dark(
+                Path(tmp) / "out", laser=laser,
+                capture_fn=FakeDarkfieldCapture([100.0, 100.0]),
+                cycles=2,
+            )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(summary["run_completed"])
+        self.assertFalse(summary["experiment_valid"])
+        self.assertFalse(summary["ok"])
+        self.assertFalse(summary["checks"]["experiment"]["bright_responses"])
+        self.assertTrue(summary["checks"]["safety"]["initial_off_zero"])
+
+    def test_bright_repeatability_failure_is_detected(self):
+        laser = FakeLaser()
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, summary = self._run_dark(
+                Path(tmp) / "out", laser=laser,
+                capture_fn=FakeDarkfieldCapture([200.0, 500.0]),
+                cycles=2,
+            )
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(summary["run_completed"])
+        self.assertTrue(summary["checks"]["experiment"]["bright_responses"])
+        self.assertFalse(summary["checks"]["experiment"]["bright_repeatability"])
+        self.assertFalse(summary["experiment_valid"])
+        self.assertFalse(summary["ok"])
+
+    def test_power_zero_and_full_off_restart_modes_are_distinct(self):
+        results = {}
+        for mode in ("power_zero", "full_off_restart"):
+            with tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser()
+                rc, summary = self._run_dark(
+                    Path(tmp) / "out", laser=laser,
+                    capture_fn=FakeDarkfieldCapture([200.0, 200.0]),
+                    mode=mode, cycles=2,
+                )
+                results[mode] = (laser, summary)
+        pz_laser, pz_summary = results["power_zero"]
+        fo_laser, fo_summary = results["full_off_restart"]
+        self.assertEqual(pz_laser.on_calls, 1)
+        self.assertEqual(fo_laser.on_calls, 2)
+        self.assertEqual(pz_laser.off_calls, 2)  # initial + final cleanup
+        self.assertEqual(fo_laser.off_calls, 4)  # initial + 2 cycles + cleanup
+        self.assertEqual(pz_summary["mode"], "power_zero")
+        self.assertEqual(fo_summary["mode"], "full_off_restart")
+        self.assertIn("cycle_1_dark_0pct", pz_summary["phases"])
+        self.assertNotIn("cycle_1_dark_full_off", pz_summary["phases"])
+        self.assertIn("cycle_1_dark_full_off", fo_summary["phases"])
+        self.assertNotIn("cycle_1_dark_0pct", fo_summary["phases"])
+
+    def test_planned_duration_budget_rejects_insufficient_limit(self):
+        for module, extra in (
+            (post_off_frame_stats, ["--power", "80"]),
+            (darkfield_recovery_test, ["--power", "80"]),
+        ):
+            with self.subTest(module=module.__name__), \
+                 tempfile.TemporaryDirectory() as tmp, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                args = ["--out", str(Path(tmp) / "out"), "--max-total-s", "5"] + extra
+                with self.assertRaises(SystemExit):
+                    module.main(args)
+
+    def test_roi_absolute_position_and_center_baseline(self):
+        camera = FakeRoiCamera(770, 650)
+        config = configure_camera(
+            camera, shutter="Global", exposure_ms=0.4, period_ms=11.73,
+            width=1024, height=1024, offset_x=2, offset_y=82,
+        )
+        self.assertEqual(config["roi"]["x0"], 770)
+        self.assertEqual(config["roi"]["y0"], 650)
+        validation = config["roi_validation"]
+        self.assertTrue(validation["valid"])
+        self.assertEqual(validation["center_baseline_x0"], 768)
+        self.assertEqual(validation["center_baseline_y0"], 568)
+        self.assertEqual(validation["offset_from_center_x"], 2)
+        self.assertEqual(validation["offset_from_center_y"], 82)
+
+    def test_roi_centered_response_rejected_when_offset_requested(self):
+        camera = FakeRoiCamera(768, 568)
+        with self.assertRaisesRegex(RuntimeError, "ROI absolute origin mismatch"):
+            configure_camera(
+                camera, shutter="Global", exposure_ms=0.4, period_ms=11.73,
+                width=1024, height=1024, offset_x=2, offset_y=82,
+            )
+
+    def test_roi_outside_full_sensor_rejected(self):
+        camera = FakeRoiCamera(1834, 650)  # inside bounds but not expected for offset
+        with self.assertRaisesRegex(RuntimeError, "outside the full sensor"):
+            configure_camera(
+                camera, shutter="Global", exposure_ms=0.4, period_ms=11.73,
+                width=1024, height=1024, offset_x=800, offset_y=82,
+            )
 
 
 if __name__ == "__main__":

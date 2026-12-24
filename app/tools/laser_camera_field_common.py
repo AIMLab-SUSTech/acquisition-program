@@ -51,6 +51,167 @@ def require_new_output_dir(path: str | Path) -> Path:
     return out
 
 
+class DeadlineExceeded(RuntimeError):
+    """Raised when a prepared field sequence exceeds its total time budget."""
+
+
+def monotonic_ns() -> int:
+    fn = getattr(time, "monotonic_ns", None)
+    if callable(fn):
+        try:
+            return int(fn())
+        except Exception:
+            pass
+    return int(float(time.monotonic()) * 1e9)
+
+
+def wall_ns() -> int:
+    fn = getattr(time, "time_ns", None)
+    if callable(fn):
+        try:
+            return int(fn())
+        except Exception:
+            pass
+    wall = getattr(time, "time", None)
+    if callable(wall):
+        try:
+            return int(float(wall()) * 1e9)
+        except Exception:
+            pass
+    return 0
+
+
+class Deadline:
+    """Wall-clock budget checked around every serial/stage operation."""
+
+    def __init__(self, max_total_s: float):
+        self.limit_s = float(max_total_s)
+        self.start_s = float(time.monotonic())
+        self.end_s = self.start_s + self.limit_s
+
+    def elapsed_s(self) -> float:
+        return max(0.0, float(time.monotonic()) - self.start_s)
+
+    def remaining_s(self) -> float:
+        return self.end_s - float(time.monotonic())
+
+    def check(self, stage: str) -> None:
+        remaining = self.remaining_s()
+        if remaining <= 0:
+            raise DeadlineExceeded(
+                f"max-total-s={self.limit_s:g} exceeded at {stage} "
+                f"(elapsed={self.elapsed_s():.3f}s)"
+            )
+
+    def sleep(self, seconds: float, stage: str) -> None:
+        self.check(stage)
+        seconds = max(0.0, float(seconds))
+        if seconds > 0:
+            time.sleep(min(seconds, self.remaining_s()))
+        self.check(stage)
+
+
+def power_readback_confirms(lc: Any, expected: int) -> bool:
+    return bool(
+        getattr(lc, "power_query_valid", False)
+        and getattr(lc, "power", None) == int(expected)
+        and getattr(lc, "power_requested", None) == int(expected)
+    )
+
+
+def independent_off(lc: Any, label: str) -> dict[str, Any]:
+    """Attempt power-zero and the laser-off command independently.
+
+    A power-zero exception or confirmation failure never suppresses the off
+    command.  Serialization of transactions happens only after both commands
+    were attempted, and is itself guarded, so logging cannot block the safety
+    action.  Callers must inspect both confirmation fields.
+    """
+    zero_error = None
+    off_error = None
+    zero_ok = False
+    off_ok = False
+    zero_requested_ns = monotonic_ns()
+    zero_requested_wall_ns = wall_ns()
+    try:
+        lc.set_power(0)
+    except Exception as exc:  # noqa: BLE001
+        zero_error = f"{type(exc).__name__}: {exc}"
+    zero_returned_ns = monotonic_ns()
+    zero_returned_wall_ns = wall_ns()
+    if zero_error is None:
+        zero_ok = power_readback_confirms(lc, 0)
+    off_requested_ns = monotonic_ns()
+    off_requested_wall_ns = wall_ns()
+    try:
+        off_ok = bool(lc.laser_off(verify=True))
+    except Exception as exc:  # noqa: BLE001
+        off_error = f"{type(exc).__name__}: {exc}"
+    off_returned_ns = monotonic_ns()
+    off_returned_wall_ns = wall_ns()
+
+    def _safe_summary(fn, tx):
+        try:
+            return fn(tx)
+        except Exception as exc:  # noqa: BLE001
+            return {"serialization_error": f"{type(exc).__name__}: {exc}"}
+
+    power_tx = _safe_summary(
+        power_transaction_summary,
+        getattr(lc, "last_power_transaction", None),
+    )
+    off_tx = _safe_summary(
+        transaction_summary,
+        getattr(lc, "last_transaction", None),
+    )
+    return {
+        "label": label,
+        "zero_requested_ns": zero_requested_ns,
+        "zero_requested_wall_ns": zero_requested_wall_ns,
+        "zero_returned_ns": zero_returned_ns,
+        "zero_returned_wall_ns": zero_returned_wall_ns,
+        "zero_confirmed": bool(zero_ok),
+        "zero_error": zero_error,
+        "off_requested_ns": off_requested_ns,
+        "off_requested_wall_ns": off_requested_wall_ns,
+        "off_returned_ns": off_returned_ns,
+        "off_returned_wall_ns": off_returned_wall_ns,
+        "off_confirmed": bool(off_ok),
+        "off_error": off_error,
+        "both_confirmed": bool(zero_ok and off_ok),
+        "power_transaction": power_tx,
+        "off_transaction": off_tx,
+    }
+
+
+def parse_ramp_levels(text: str) -> list[int]:
+    values: list[int] = []
+    for part in str(text).replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        value = int(round(float(part)))
+        if value < 0 or value > 100:
+            raise ValueError(f"ramp level outside 0..100: {part}")
+        if value not in values:
+            values.append(value)
+    if 0 not in values:
+        values.append(0)
+    return sorted(values)
+
+
+def ramp_up_levels(target: float, ladder: list[int]) -> list[int]:
+    target_i = int(round(float(target)))
+    levels = sorted({int(v) for v in ladder if 0 < int(v) < target_i})
+    return levels + [target_i]
+
+
+def ramp_down_levels(target: float, ladder: list[int]) -> list[int]:
+    target_i = int(round(float(target)))
+    levels = sorted({int(v) for v in ladder if 0 < int(v) < target_i}, reverse=True)
+    return levels + [0]
+
+
 def configure_camera(
     camera: Any,
     *,
@@ -75,9 +236,47 @@ def configure_camera(
     shutter_readback = camera.shutter_mode()
     if str(shutter_readback).lower() != str(shutter).lower():
         raise RuntimeError(f"shutter readback mismatch: {shutter_readback!r} != {shutter!r}")
+    info_fn = getattr(camera, "info", None)
+    try:
+        camera_info = info_fn() if callable(info_fn) else {}
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"cannot read camera info for ROI position validation: {exc}") from exc
+    full_w = int(camera_info.get("width") or 0)
+    full_h = int(camera_info.get("height") or 0)
+    if full_w <= 0 or full_h <= 0:
+        raise RuntimeError(
+            "camera info lacks full sensor width/height; cannot validate ROI absolute origin"
+        )
     roi = camera.set_roi(int(width), int(height), int(offset_x), int(offset_y))
-    if int(roi.get("width", -1)) != int(width) or int(roi.get("height", -1)) != int(height):
+    if not isinstance(roi, dict):
+        raise RuntimeError(f"ROI result is not a geometry dict: {roi!r}")
+    actual_w = int(roi.get("width", -1))
+    actual_h = int(roi.get("height", -1))
+    if actual_w != int(width) or actual_h != int(height):
         raise RuntimeError(f"ROI size mismatch: {roi}")
+    if "x0" not in roi or "y0" not in roi:
+        raise RuntimeError(f"ROI result lacks absolute x0/y0: {roi}")
+    # set_roi offsets are relative to the full-frame center.  Compute the
+    # expected absolute origin with the same integer rule and refuse silent
+    # clamping (which would move the optical field without telling the user).
+    center_x0 = full_w // 2 - actual_w // 2
+    center_y0 = full_h // 2 - actual_h // 2
+    expected_x0 = full_w // 2 + int(offset_x) - actual_w // 2
+    expected_y0 = full_h // 2 + int(offset_y) - actual_h // 2
+    if expected_x0 < 0 or expected_y0 < 0 or expected_x0 + actual_w > full_w or expected_y0 + actual_h > full_h:
+        raise RuntimeError(
+            "ROI offset is outside the full sensor: "
+            f"full={full_w}x{full_h} size={actual_w}x{actual_h} "
+            f"offset=({offset_x},{offset_y}) expected_origin=({expected_x0},{expected_y0})"
+        )
+    actual_x0 = int(roi["x0"])
+    actual_y0 = int(roi["y0"])
+    if actual_x0 != expected_x0 or actual_y0 != expected_y0:
+        raise RuntimeError(
+            "ROI absolute origin mismatch: "
+            f"requested offset=({offset_x},{offset_y}) expected=({expected_x0},{expected_y0}) "
+            f"actual=({actual_x0},{actual_y0}) center_baseline=({center_x0},{center_y0})"
+        )
     exposure_s = float(exposure_ms) / 1000.0
     camera.set_ex_time(exposure_s)
     if period_ms is not None:
@@ -109,11 +308,28 @@ def configure_camera(
         "mode": mode,
         "shutter_readback": shutter_readback,
         "roi": dict(roi),
+        "roi_validation": {
+            "full_width": full_w,
+            "full_height": full_h,
+            "requested_width": actual_w,
+            "requested_height": actual_h,
+            "offset_x": int(offset_x),
+            "offset_y": int(offset_y),
+            "center_baseline_x0": center_x0,
+            "center_baseline_y0": center_y0,
+            "expected_x0": expected_x0,
+            "expected_y0": expected_y0,
+            "actual_x0": actual_x0,
+            "actual_y0": actual_y0,
+            "offset_from_center_x": actual_x0 - center_x0,
+            "offset_from_center_y": actual_y0 - center_y0,
+            "valid": True,
+        },
         "exposure_requested_s": exposure_s,
         "period_requested_s": (None if period_ms is None else float(period_ms) / 1000.0),
         "period_readback_s": period_s,
         "metadata_info": info_mid,
-        "camera_info": camera.info() if hasattr(camera, "info") else None,
+        "camera_info": camera_info or None,
     }
 
 
@@ -185,13 +401,29 @@ def phase_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def capture_for(camera: Any, seconds: float, phase: str, rows: list[dict[str, Any]]) -> int:
-    """Synchronously capture scalar rows for a wall-clock window."""
+def capture_for(
+    camera: Any,
+    seconds: float,
+    phase: str,
+    rows: list[dict[str, Any]],
+    deadline: Deadline | None = None,
+) -> int:
+    """Synchronously capture scalar rows for a wall-clock window.
+
+    When a Deadline is supplied it is checked before and after each blocking
+    frame read, so an overrun cannot wait for the loop-end check only.
+    """
     end = time.monotonic() + max(0.0, float(seconds))
     count = 0
-    while time.monotonic() < end:
+    while True:
+        if deadline is not None:
+            deadline.check(f"capture {phase}")
+        if time.monotonic() >= end:
+            break
         image = camera.read_newest_image()
-        host_ns = time.monotonic_ns()
+        if deadline is not None:
+            deadline.check(f"capture {phase} read")
+        host_ns = monotonic_ns()
         rows.append(frame_row(camera, image, phase=phase, host_monotonic_ns=host_ns))
         count += 1
     return count
