@@ -1,5 +1,4 @@
 import sys
-import types
 import unittest
 from pathlib import Path
 
@@ -14,7 +13,6 @@ from laser_controller import (
     LaserController,
     LaserError,
 )
-from main import LogicWindow
 
 
 def make_controller() -> LaserController:
@@ -276,21 +274,6 @@ class LaserReadbackTests(unittest.TestCase):
         self.assertEqual(controller.power, 80)
         self.assertFalse(controller.power_query_valid)
         self.assertFalse(controller.last_power_transaction["readback_valid"])
-
-    def test_ui_shows_unconfirmed_power_instead_of_requested_value(self):
-        fake_laser = types.SimpleNamespace(
-            info="SC-5",
-            state="on",
-            error=0,
-            power=80,
-            power_query_valid=False,
-            power_requested=0,
-        )
-        fake_window = types.SimpleNamespace(laser=fake_laser)
-        text = LogicWindow._laser_status_text(fake_window)
-        self.assertIn("未确认", text)
-        self.assertIn("请求 0%", text)
-        self.assertIn("上次有效回读 80%", text)
 
 
 

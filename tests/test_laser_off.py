@@ -1,4 +1,5 @@
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -81,6 +82,21 @@ class LaserOffStatusTests(unittest.TestCase):
     def test_no_laser_returns_false(self):
         window = DummyWindow(None)
         self.assertFalse(LogicWindow.laser_off(window))
+
+    def test_ui_shows_unconfirmed_power_instead_of_requested_value(self):
+        fake_laser = types.SimpleNamespace(
+            info="SC-5",
+            state="on",
+            error=0,
+            power=80,
+            power_query_valid=False,
+            power_requested=0,
+        )
+        fake_window = types.SimpleNamespace(laser=fake_laser)
+        text = LogicWindow._laser_status_text(fake_window)
+        self.assertIn("未确认", text)
+        self.assertIn("请求 0%", text)
+        self.assertIn("上次有效回读 80%", text)
 
     def test_driver_does_not_accept_stale_off_state(self):
         controller = LaserController()
