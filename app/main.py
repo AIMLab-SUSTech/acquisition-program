@@ -3208,9 +3208,24 @@ class LogicWindow(ModernUI):
     def _laser_status_text(self):
         if self.laser is None:
             return "未连接"
+        power = getattr(self.laser, "power", None)
+        valid = bool(getattr(self.laser, "power_query_valid", False))
+        requested = getattr(self.laser, "power_requested", None)
+        if valid and power is not None:
+            if requested is not None and power != requested:
+                power_text = f"{power}%（请求 {requested}%，回读不一致）"
+            else:
+                power_text = f"{power}%"
+        elif requested is None:
+            power_text = "未确认"
+        else:
+            power_text = f"未确认（请求 {requested}%"
+            if power is not None:
+                power_text += f"，上次有效回读 {power}%"
+            power_text += "）"
         return (
             f"{self.laser.info or 'SC-5'} | 状态: {self.laser.state} | "
-            f"功率: {self.laser.power}% | 故障码: {self.laser.error}"
+            f"功率: {power_text} | 故障码: {self.laser.error}"
         )
 
     def connect_laser(self):
@@ -3250,7 +3265,18 @@ class LogicWindow(ModernUI):
         try:
             pct = self.laser.set_power(self.spin_laser_power.value())
             self.lbl_laser_status.setText(self._laser_status_text())
-            self.log_info(f"激光器功率设为 {pct}%（已下发“功率设置”）")
+            if getattr(self.laser, "power_query_valid", False):
+                readback = self.laser.power
+                if readback == pct:
+                    self.log_info(f"激光器功率回读 {readback}%（请求 {pct}%）")
+                else:
+                    self.log_warning(
+                        f"激光器功率请求 {pct}%，回读为 {readback}%，不一致"
+                    )
+            else:
+                self.log_warning(
+                    f"激光器功率请求 {pct}% 已下发，但未取得有效设备回读"
+                )
         except Exception as exc:
             self.log_error(f"设置激光功率失败: {exc}")
 

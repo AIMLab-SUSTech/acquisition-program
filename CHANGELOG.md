@@ -1,5 +1,24 @@
 # 变更记录
 
+## v1.4.43（开发修正，未部署）
+
+- 功率状态独立于请求：初始 `power=None`；新增 `power_requested`、
+  `power_query_valid`、`power_read_at_monotonic`/wall、
+  `power_readback_matches_request`、`last_power_transaction`。
+  `set_power` 无响应或校验失败时不再把请求值写入 `power`；
+  无回复时 `query_all()` 返回 `power=None`、`power_valid=false`，
+  同时保留 `power_requested` 和 `power_last_valid`。
+- 响应帧校验：新增 8 字节帧长、AA55 帧头、字段、校验和与 0D 结尾验证；
+  不完整状态帧、校验失败帧不再参与状态判定；同一响应内同时出现
+  on/off 等冲突状态时置 `unknown`，不确认开或关。
+- `laser_on/laser_off` 事务的每条命令回执和状态查询记录原始帧、
+  解析结果（状态值、冲突、无效帧）和功率读数；事务稳定确认只接受
+  校验通过的连续新鲜状态查询。
+- GUI 功率显示改为“未确认”并区分请求值与最近有效回读；功率日志不再
+  声称设置成功，只报告回读一致性/未确认。
+- 新增 6 项回读边界/功率测试（截短状态帧、冲突 on/off、空回包功率、
+  有效功率帧、坏校验功率帧、UI 未确认显示），更新现有测试；全套 173 项通过。
+- 本版仅源码开发/离线测试，未构建、未部署；真实硬件/帧协议需现场复核。
 ## v1.4.42（开发修正，未部署）
 
 - LaserController 的 on/off 事务现在独立记录并验证：

@@ -63,8 +63,20 @@ class LaserController:
         self.port = ""
         self.info = ""
         self.state = "unknown"
-        self.power = 0
+        # No power value is confirmed until a valid device frame is received.
+        # power = last valid device readback; power_requested = last command
+        # request; power_query_valid = whether the CURRENT transaction/query
+        # produced a valid power readback.  Never copy a request or an old
+        # cached value into a fresh confirmation.
+        self.power: int | None = None
+        self.power_requested: int | None = None
+        self.power_query_valid = False
+        self.power_read_at_monotonic: float | None = None
+        self.power_read_at_wall: float | None = None
+        self.power_readback_matches_request: bool | None = None
         self.error = 0
+        self.last_power_transaction: dict[str, Any] | None = None
+        self.last_frame_parse: dict[str, Any] | None = None
         # A laser_on/off transaction is split into three independent facts:
         # 1) command write success, 2) a fresh stable device state, and
         # 3) (in field tests only) camera optical response.  The controller
@@ -157,45 +169,196 @@ class LaserController:
         self._update_state(frames)
         return frames
 
-    def _update_state(self, frames: list[bytes]) -> None:
-        for f in frames:
-            if len(f) >= 7 and f[2] == 0x01:
-                cmd, data = f[3], f[5]
+    @staticmethod
+    def _valid_response_frame(frame: bytes) -> bool:
+        """Validate a factory-style response frame (AA 55 ... checksum 0D)."""
+        if len(frame) != 8:
+            return False
+        if frame[0] != 0xAA or frame[1] != 0x55:
+            return False
+        if frame[2] != 0x01 or frame[4] != 0x01 or frame[7] != FRAME_END:
+            return False
+        return frame[6] == _checksum(bytearray(frame[:6]))
+
+    def _evaluate_frames(self, frames: list[bytes]) -> dict[str, Any]:
+        """Parse one response batch and expose validity/conflict evidence.
+
+        State frames must have the complete response shape (8 bytes, AA 55
+        header, checksum and 0D terminator).  State frames that are short,
+        checksum-invalid, have an unknown value, or conflict within the same
+        response force state="unknown"; a malformed state frame is never used.
+        """
+        state_values: list[str] = []
+        invalid_state_frames: list[str] = []
+        power_values: list[int] = []
+        invalid_power_frames: list[str] = []
+        for frame in frames:
+            if len(frame) >= 3 and frame[0] == 0xAA and frame[1] == 0x55:
+                if frame[2] == 0x53:
+                    try:
+                        self.info = frame[2:-1].decode("ascii", "ignore").strip()
+                    except Exception:
+                        pass
+                    continue
+                if frame[2] != 0x01 or len(frame) < 4:
+                    continue
+                cmd = frame[3]
+                valid = self._valid_response_frame(frame)
                 if cmd == CMD_LASER:
-                    self.state = "on" if data == LASER_ON_DATA else (
-                        "off" if data == LASER_OFF_DATA else "unknown"
-                    )
+                    if not valid:
+                        invalid_state_frames.append(frame.hex(" "))
+                        continue
+                    if frame[5] == LASER_ON_DATA:
+                        state_values.append("on")
+                    elif frame[5] == LASER_OFF_DATA:
+                        state_values.append("off")
+                    else:
+                        invalid_state_frames.append(frame.hex(" "))
                 elif cmd == CMD_POWER:
-                    self.power = int(data)
-                elif cmd == 0x03:
-                    self.error = int(data)
-            if len(f) > 5 and f[2] == 0x53:  # "SC-5..." 文本
-                try:
-                    self.info = f[2:-1].decode("ascii", "ignore").strip()
-                except Exception:
-                    pass
+                    if not valid:
+                        invalid_power_frames.append(frame.hex(" "))
+                        continue
+                    power_values.append(int(frame[5]))
+                elif cmd == 0x03 and valid:
+                    self.error = int(frame[5])
+        state_conflict = len(set(state_values)) > 1
+        if invalid_state_frames or state_conflict:
+            self.state = "unknown"
+        elif state_values:
+            self.state = state_values[-1]
+        # If no state frame is present, leave state untouched; callers that
+        # need a fresh query invalidate their cache before sending it.
+        power_conflict = len(set(power_values)) > 1
+        if power_values and not power_conflict:
+            self.power = power_values[-1]
+            self.power_read_at_monotonic = time.monotonic()
+            self.power_read_at_wall = time.time()
+        parsed = {
+            "state_values": list(state_values),
+            "invalid_state_frames": list(invalid_state_frames),
+            "state_conflict": bool(state_conflict),
+            "power_values": list(power_values),
+            "invalid_power_frames": list(invalid_power_frames),
+            "power_conflict": bool(power_conflict),
+            "state_after": self.state,
+            "power_after": self.power,
+        }
+        self.last_frame_parse = parsed
+        return parsed
+
+    def _update_state(self, frames: list[bytes]) -> dict[str, Any]:
+        return self._evaluate_frames(frames)
 
     # ------------------------------------------------------------------
     def query_all(self) -> dict[str, Any]:
-        self._send(bytes.fromhex("55 AA 01 06 01 0C EC 0D"))
-        self._send(bytes.fromhex("55 AA 01 0A 01 01 F3 0D"))
-        self._send(bytes.fromhex("55 AA 01 05 01 01 F8 0D"))
-        # CU? 查询功率
+        # This is a full fresh query.  A timeout or empty reply must not leave
+        # the previous state/power standing as if freshly confirmed.
+        self.state = "unknown"
+        self.power_query_valid = False
+        power_values: list[int] = []
+        state_seen = False
         try:
-            self._send(b"CU?\r")
-        except Exception:
-            pass
-        return {"info": self.info, "state": self.state, "power": self.power,
-                "error": self.error}
+            for frame in (
+                STATUS_QUERY_FRAME,
+                bytes.fromhex("55 AA 01 0A 01 01 F3 0D"),
+                bytes.fromhex("55 AA 01 05 01 01 F8 0D"),
+            ):
+                batch = self._send(frame)
+                parsed = self._evaluate_frames(batch)
+                power_values.extend(parsed.get("power_values", []))
+                if parsed.get("state_values"):
+                    state_seen = True
+            try:
+                batch = self._send(b"CU?\r")
+                parsed = self._evaluate_frames(batch)
+                power_values.extend(parsed.get("power_values", []))
+                if parsed.get("state_values"):
+                    state_seen = True
+            except Exception:
+                pass
+        finally:
+            # The cached state is valid only if a fresh state frame was seen.
+            if not state_seen:
+                self.state = "unknown"
+        power_conflict = len(set(power_values)) > 1
+        if power_values and not power_conflict:
+            self.power = power_values[-1]
+            self.power_read_at_monotonic = time.monotonic()
+            self.power_read_at_wall = time.time()
+            self.power_query_valid = True
+            self.power_readback_matches_request = (
+                self.power == self.power_requested
+                if self.power_requested is not None else None
+            )
+        else:
+            self.power_query_valid = False
+        return {
+            "info": self.info,
+            "state": self.state,
+            "error": self.error,
+            # None means this query did not obtain a valid power readback.
+            "power": self.power if self.power_query_valid else None,
+            "power_valid": bool(self.power_query_valid),
+            "power_requested": self.power_requested,
+            "power_last_valid": self.power,
+            "power_read_at_monotonic": self.power_read_at_monotonic,
+            "power_read_at_wall": self.power_read_at_wall,
+            "power_conflict": bool(power_conflict),
+        }
 
     def set_power(self, percent: float) -> int:
+        """Send a power command; never turn the request into a readback.
+
+        Returns the requested percentage for backward compatibility.  The
+        confirmed state is in ``power_query_valid``/``power`` and
+        ``last_power_transaction``.  An empty/invalid response leaves the last
+        valid readback untouched and marks the request unconfirmed.
+        """
         pct = max(0, min(100, int(round(float(percent)))))
         if pct == 0:
             frame = bytes.fromhex("55 AA 01 08 01 00 F6 0D")
         else:
             frame = _frame(CMD_POWER, pct)
-        self._send(frame, wait_s=0.25)
-        self.power = pct
+        self.power_requested = pct
+        self.power_query_valid = False
+        self.power_readback_matches_request = None
+        start = time.monotonic()
+        tx: dict[str, Any] = {
+            "requested": pct,
+            "command_sent": False,
+            "command_errors": [],
+            "response_parse": None,
+            "readback": None,
+            "readback_valid": False,
+            "readback_matches_request": None,
+        }
+        try:
+            frames = self._send(frame, wait_s=0.25)
+        except Exception as exc:
+            tx["command_errors"].append(str(exc))
+            tx["elapsed_s"] = round(time.monotonic() - start, 3)
+            self.last_power_transaction = tx
+            raise LaserError(f"功率设置命令发送失败: {exc}") from exc
+        tx["command_sent"] = True
+        parsed = self._evaluate_frames(frames)
+        power_values = parsed.get("power_values", [])
+        power_conflict = bool(parsed.get("power_conflict"))
+        tx["response_parse"] = parsed
+        tx["frames"] = self._hex_frames(frames)
+        if power_values and not power_conflict:
+            self.power = power_values[-1]
+            self.power_read_at_monotonic = time.monotonic()
+            self.power_read_at_wall = time.time()
+            self.power_query_valid = True
+            self.power_readback_matches_request = (self.power == pct)
+            tx["readback"] = self.power
+            tx["readback_valid"] = True
+            tx["readback_matches_request"] = self.power_readback_matches_request
+        tx["power"] = self.power
+        tx["power_requested"] = self.power_requested
+        tx["power_query_valid"] = self.power_query_valid
+        tx["elapsed_s"] = round(time.monotonic() - start, 3)
+        self.last_power_transaction = tx
         return pct
 
     @staticmethod
@@ -263,6 +426,7 @@ class LaserController:
                         "state_after_command": self.state,
                         "power_after_command": self.power,
                         "frames": self._hex_frames(command_frames),
+                        "parse": self.last_frame_parse,
                         "at_s": round(time.monotonic() - start, 3),
                     })
                     if not verify:
@@ -300,6 +464,7 @@ class LaserController:
                                 "state": observed,
                                 "power": self.power,
                                 "frames": self._hex_frames(status_frames),
+                                "parse": self.last_frame_parse,
                                 "at_s": round(time.monotonic() - start, 3),
                             })
                             consecutive = (

@@ -1,4 +1,5 @@
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from laser_controller import (
     LaserController,
     LaserError,
 )
+from main import LogicWindow
 
 
 def make_controller() -> LaserController:
@@ -23,6 +25,12 @@ def make_controller() -> LaserController:
     controller.action_retry_interval_s = 0.0
     controller.status_wait_s = 0.0
     return controller
+
+
+def response_frame(cmd: int, data: int) -> bytes:
+    frame = bytearray([0xAA, 0x55, 0x01, cmd, 0x01, data, 0x00, 0x0D])
+    frame[6] = (0x100 - (sum(frame[2:6]) & 0xFF)) & 0xFF
+    return bytes(frame)
 
 
 class LaserReadbackTests(unittest.TestCase):
@@ -181,6 +189,109 @@ class LaserReadbackTests(unittest.TestCase):
         self.assertEqual(tx["stable_state"], "unknown")
         self.assertEqual(calls, [LASER_ON_FRAME])
         self.assertEqual(tx["status_queries"], [])
+
+    def test_truncated_state_frame_is_rejected(self):
+        controller = make_controller()
+        controller.action_attempts = 1
+        short = bytes.fromhex("AA 55 01 02 01 B0 0D")
+
+        def fake_send(frame, wait_s=0.35):
+            data = [short] if frame == STATUS_QUERY_FRAME else []
+            controller._update_state(data)
+            return data
+
+        controller._send = fake_send
+        self.assertFalse(controller.laser_off(verify=True))
+        tx = controller.last_transaction
+        self.assertEqual(
+            [q["state"] for q in tx["status_queries"]],
+            ["unknown", "unknown", "unknown"],
+        )
+        self.assertTrue(tx["status_queries"][0]["parse"]["invalid_state_frames"])
+
+    def test_conflicting_on_off_frames_are_not_confirmation(self):
+        controller = make_controller()
+        controller.action_attempts = 1
+        conflict = [response_frame(0x02, 0x0B), response_frame(0x02, 0xB0)]
+
+        def fake_send(frame, wait_s=0.35):
+            data = conflict if frame == STATUS_QUERY_FRAME else []
+            controller._update_state(data)
+            return data
+
+        controller._send = fake_send
+        self.assertFalse(controller.laser_off(verify=True))
+        tx = controller.last_transaction
+        self.assertEqual(
+            [q["state"] for q in tx["status_queries"]],
+            ["unknown", "unknown", "unknown"],
+        )
+        self.assertTrue(tx["status_queries"][0]["parse"]["state_conflict"])
+
+    def test_set_power_without_response_never_caches_requested_zero(self):
+        controller = make_controller()
+        controller.power = 80
+        controller.power_requested = 80
+        controller.power_query_valid = True
+        controller._send = lambda *args, **kwargs: []
+
+        self.assertEqual(controller.set_power(0), 0)
+        self.assertEqual(controller.power, 80)  # last valid readback retained
+        self.assertEqual(controller.power_requested, 0)
+        self.assertFalse(controller.power_query_valid)
+        tx = controller.last_power_transaction
+        self.assertTrue(tx["command_sent"])
+        self.assertFalse(tx["readback_valid"])
+        self.assertIsNone(tx["readback"])
+        self.assertFalse(tx["readback_matches_request"])
+
+        result = controller.query_all()
+        self.assertIsNone(result["power"])
+        self.assertFalse(result["power_valid"])
+        self.assertEqual(result["power_last_valid"], 80)
+        self.assertEqual(result["power_requested"], 0)
+
+    def test_set_power_accepts_only_valid_power_frame(self):
+        controller = make_controller()
+        controller._send = (
+            lambda frame, wait_s=0.35: [response_frame(0x08, 50)]
+        )
+        self.assertEqual(controller.set_power(50), 50)
+        self.assertEqual(controller.power, 50)
+        self.assertTrue(controller.power_query_valid)
+        self.assertTrue(controller.power_readback_matches_request)
+        tx = controller.last_power_transaction
+        self.assertTrue(tx["readback_valid"])
+        self.assertEqual(tx["readback"], 50)
+        self.assertIsNotNone(controller.power_read_at_monotonic)
+        self.assertIsNotNone(controller.power_read_at_wall)
+
+    def test_set_power_rejects_bad_checksum_power_frame(self):
+        controller = make_controller()
+        controller.power = 80
+        controller.power_query_valid = True
+        bad = bytes.fromhex("AA 55 01 08 01 32 00 0D")
+        controller._send = lambda frame, wait_s=0.35: [bad]
+        self.assertEqual(controller.set_power(50), 50)
+        self.assertEqual(controller.power, 80)
+        self.assertFalse(controller.power_query_valid)
+        self.assertFalse(controller.last_power_transaction["readback_valid"])
+
+    def test_ui_shows_unconfirmed_power_instead_of_requested_value(self):
+        fake_laser = types.SimpleNamespace(
+            info="SC-5",
+            state="on",
+            error=0,
+            power=80,
+            power_query_valid=False,
+            power_requested=0,
+        )
+        fake_window = types.SimpleNamespace(laser=fake_laser)
+        text = LogicWindow._laser_status_text(fake_window)
+        self.assertIn("未确认", text)
+        self.assertIn("请求 0%", text)
+        self.assertIn("上次有效回读 80%", text)
+
 
 
 if __name__ == "__main__":
