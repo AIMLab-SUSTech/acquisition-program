@@ -3,6 +3,11 @@
 No function opens a device.  Callers must explicitly open the camera/laser and
 must not save image arrays; only scalar frame statistics, timestamps, command
 results and event markers are written.
+
+Time helpers distinguish total budget, continuous-on authorization and the
+cleanup reserve (zero + off + confirmation).  Preflight must happen before an
+operation; cleanup functions themselves never require time-budget headroom.
+Power confirmations reject any batch containing checksum-invalid power frames.
 """
 from __future__ import annotations
 
@@ -60,6 +65,26 @@ class DeadlineExceeded(RuntimeError):
     """Raised when a prepared field sequence exceeds its total time budget."""
 
 
+class DeadlineReserveExceeded(DeadlineExceeded):
+    """Raised before starting an operation if its cleanup reserve cannot fit."""
+
+
+def _validate_duration(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite non-negative number")
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{name} must be a finite non-negative number, got {value!r}"
+        ) from exc
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(
+            f"{name} must be a finite non-negative number, got {value!r}"
+        )
+    return seconds
+
+
 def monotonic_ns() -> int:
     fn = getattr(time, "monotonic_ns", None)
     if callable(fn):
@@ -87,7 +112,12 @@ def wall_ns() -> int:
 
 
 class Deadline:
-    """Wall-clock budget checked around every serial/stage operation."""
+    """Wall-clock budget checked around every serial/stage operation.
+
+    ``require()`` checks that a complete operation plus its cleanup reserve
+    fits before the operation starts; ``sleep()`` never shortens the requested
+    duration to fit.
+    """
 
     def __init__(self, max_total_s: float):
         if isinstance(max_total_s, bool):
@@ -116,16 +146,27 @@ class Deadline:
                 f"(elapsed={self.elapsed_s():.3f}s)"
             )
 
-    def sleep(self, seconds: float, stage: str) -> None:
-        self.check(stage)
-        try:
-            seconds = float(seconds)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"sleep seconds must be finite and non-negative, got {seconds!r}") from exc
-        if not math.isfinite(seconds) or seconds < 0:
-            raise ValueError(f"sleep seconds must be finite and non-negative, got {seconds!r}")
+    def require(self, seconds: float, stage: str,
+                reserve_s: float = 0.0) -> None:
+        """Require a full operation plus its cleanup reserve before starting."""
+        need = _validate_duration(seconds, "operation seconds")
+        reserve = _validate_duration(reserve_s, "cleanup reserve seconds")
+        remaining = self.remaining_s()
+        required = need + reserve
+        if remaining < required:
+            raise DeadlineReserveExceeded(
+                f"insufficient max-total-s time at {stage}: need "
+                f"{need:.3f}s operation + {reserve:.3f}s cleanup reserve, "
+                f"remaining={remaining:.3f}s (limit={self.limit_s:g}s)"
+            )
+
+    def sleep(self, seconds: float, stage: str,
+              reserve_s: float = 0.0) -> None:
+        seconds = _validate_duration(seconds, "sleep seconds")
+        reserve = _validate_duration(reserve_s, "cleanup reserve seconds")
+        self.require(seconds, stage, reserve_s=reserve)
         if seconds > 0:
-            time.sleep(min(seconds, self.remaining_s()))
+            time.sleep(seconds)
         self.check(stage)
 
 
@@ -154,8 +195,18 @@ class OnTimeExceeded(RuntimeError):
     """Raised when a laser-on episode exceeds the separate on-time limit."""
 
 
+class OnTimeReserveExceeded(OnTimeExceeded):
+    """Raised before an operation if it cannot fit while preserving off time."""
+
+
 class OnTimeGuard:
-    """Track and bound continuous laser-on episodes separately from total run time."""
+    """Track and bound continuous laser-on episodes separately from total run time.
+
+    ``require()`` ensures an operation plus the off/confirmation reserve fits
+    in the current episode before the operation begins.  If an off call is not
+    confirmed, callers must mark actual on-duration unknown rather than treating
+    the host timer stop as physical light-off.
+    """
 
     def __init__(self, max_on_s: float):
         self.limit_s = require_finite("max_on_s", max_on_s, minimum=0.0,
@@ -181,6 +232,29 @@ class OnTimeGuard:
         if not self.active or self.active_start_s is None:
             return 0.0
         return max(0.0, float(time.monotonic()) - self.active_start_s)
+
+    def remaining_s(self) -> float | None:
+        if not self.active:
+            return None
+        return self.limit_s - self.elapsed_s()
+
+    def require(self, seconds: float, stage: str,
+                reserve_s: float = 0.0) -> None:
+        """Require operation + reserve to fit inside the current active episode."""
+        need = _validate_duration(seconds, "operation seconds")
+        reserve = _validate_duration(reserve_s, "cleanup reserve seconds")
+        if not self.active:
+            return
+        remaining = self.remaining_s()
+        if remaining is None:
+            return
+        required = need + reserve
+        if remaining < required:
+            raise OnTimeReserveExceeded(
+                f"insufficient continuous-on time during {self.active_label} at "
+                f"{stage}: need {need:.3f}s operation + {reserve:.3f}s cleanup "
+                f"reserve, remaining={remaining:.3f}s (limit={self.limit_s:g}s)"
+            )
 
     def check(self, stage: str) -> None:
         if not self.active:
@@ -222,12 +296,147 @@ class OnTimeGuard:
         }
 
 
+def require_operation_window(
+    deadline: Any,
+    on_guard: OnTimeGuard | None,
+    seconds: float,
+    stage: str,
+    cleanup_reserve_s: float = 0.0,
+) -> None:
+    """Require an operation to fit both limits while preserving cleanup time.
+
+    A timeout here must abort *before* starting the operation; callers then
+    enter their normal shutdown path.  Cleanup itself must not use this helper.
+    """
+    need = _validate_duration(seconds, "operation seconds")
+    reserve = _validate_duration(cleanup_reserve_s, "cleanup reserve seconds")
+    if deadline is not None:
+        require_fn = getattr(deadline, "require", None)
+        if callable(require_fn):
+            require_fn(need, stage, reserve_s=reserve)
+        else:
+            remaining_fn = getattr(deadline, "remaining_s", None)
+            remaining = None
+            if callable(remaining_fn):
+                try:
+                    remaining = float(remaining_fn())
+                except Exception:  # noqa: BLE001
+                    remaining = None
+            if remaining is not None and remaining < need + reserve:
+                raise DeadlineReserveExceeded(
+                    f"insufficient max-total-s time at {stage}: need "
+                    f"{need:.3f}s operation + {reserve:.3f}s cleanup reserve, "
+                    f"remaining={remaining:.3f}s"
+                )
+            deadline.check(stage)
+    if on_guard is not None:
+        guard_require = getattr(on_guard, "require", None)
+        if callable(guard_require):
+            guard_require(need, stage, reserve_s=reserve)
+        else:
+            on_guard.check(stage)
+
+
+def power_transaction_invalid_frames(transaction: Any) -> list[str]:
+    """Return raw invalid power-frame diagnostics from one transaction."""
+    if not isinstance(transaction, dict):
+        return []
+    parsed = transaction.get("response_parse")
+    if not isinstance(parsed, dict):
+        return []
+    invalid = parsed.get("invalid_power_frames")
+    if not isinstance(invalid, list):
+        return []
+    return [str(frame) for frame in invalid]
+
+
+def power_transaction_power_batch_clean(transaction: Any) -> bool:
+    """A power confirmation batch is usable only without invalid/conflict frames."""
+    if not isinstance(transaction, dict):
+        return True
+    if transaction.get("power_batch_invalid") is True:
+        return False
+    if power_transaction_invalid_frames(transaction):
+        return False
+    parsed = transaction.get("response_parse")
+    if isinstance(parsed, dict) and parsed.get("power_conflict"):
+        return False
+    return True
+
+
+def assess_actual_on_duration(
+    on_time_snapshot: dict[str, Any],
+    on_records: list[Any] | None,
+    off_attempts: list[Any] | None,
+    *,
+    final_cleanup: Any = None,
+    final_cleanup_required: bool = False,
+) -> dict[str, Any]:
+    """Mark actual on-duration unknown when any state/off confirmation is missing.
+
+    Even when confirmed, ``on_time_snapshot`` is delimited by host Python call
+    boundaries (not physical serial transmit or optical off instants).  An
+    unconfirmed off call means the laser may have remained on after the host
+    timer stopped, so no numeric actual duration is reported.
+    """
+    on_unconfirmed = [
+        str(r.get("label") or f"on_{i}")
+        for i, r in enumerate(on_records or [])
+        if not (isinstance(r, dict) and r.get("confirmed"))
+    ]
+    off_gaps: list[str] = []
+    for i, r in enumerate(off_attempts or []):
+        if not isinstance(r, dict):
+            off_gaps.append(f"off_attempt_{i}_missing")
+        elif not r.get("off_confirmed"):
+            off_gaps.append(str(r.get("label") or f"off_attempt_{i}"))
+    if final_cleanup_required and final_cleanup is None:
+        off_gaps.append("final_cleanup_missing")
+    known = bool(not on_unconfirmed and not off_gaps)
+    max_episode = on_time_snapshot.get("max_episode_s")
+    total = on_time_snapshot.get("total_s")
+    note = (
+        "host call-boundary episode timing, not physical laser-on/off instants"
+    )
+    if on_unconfirmed:
+        note += (
+            "; actual duration unknown because on-state confirmation missing for "
+            + ", ".join(on_unconfirmed)
+        )
+    if off_gaps:
+        note += (
+            "; actual duration unknown beyond confirmation because laser_off/zero "
+            "confirmation missing for " + ", ".join(off_gaps)
+        )
+    return {
+        "actual_laser_on_duration_known": known,
+        "actual_laser_on_duration_s": (max_episode if known else None),
+        "actual_laser_total_on_s": (total if known else None),
+        "laser_off_confirmation_gaps": list(off_gaps),
+        "on_state_unconfirmed_labels": list(on_unconfirmed),
+        "actual_laser_on_duration_note": note,
+    }
+
+
 def power_readback_confirms(lc: Any, expected: int) -> bool:
-    return bool(
+    if not bool(
         getattr(lc, "power_query_valid", False)
         and getattr(lc, "power", None) == int(expected)
         and getattr(lc, "power_requested", None) == int(expected)
-    )
+    ):
+        return False
+    tx = getattr(lc, "last_power_transaction", None)
+    if isinstance(tx, dict):
+        if not power_transaction_power_batch_clean(tx):
+            return False
+        if tx.get("readback_valid") is False:
+            return False
+        if tx.get("readback_matches_request") is False:
+            return False
+        requested = tx.get("requested")
+        if requested is not None and requested != int(expected):
+            return False
+    return True
 
 
 def verify_fresh_zero_after_on(lc: Any, deadline: Deadline, label: str) -> dict[str, Any]:
@@ -254,7 +463,15 @@ def verify_fresh_zero_after_on(lc: Any, deadline: Deadline, label: str) -> dict[
     tx_dict = tx if isinstance(tx, dict) else {}
     parse = tx_dict.get("response_parse")
     parse = parse if isinstance(parse, dict) else {}
-    power_values = parse.get("power_values") if isinstance(parse.get("power_values"), list) else []
+    raw_power_values = parse.get("power_values")
+    power_values = raw_power_values if isinstance(raw_power_values, list) else []
+    raw_invalid = parse.get("invalid_power_frames")
+    invalid_power_frames = (
+        [str(v) for v in raw_invalid] if isinstance(raw_invalid, list) else []
+    )
+    invalid_power_batch = bool(
+        invalid_power_frames or tx_dict.get("power_batch_invalid") is True
+    )
     read_at = getattr(lc, "power_read_at_monotonic", None)
     fresh_transaction = bool(tx is not None and tx is not before_tx)
     read_changed = bool(read_at is not None and read_at != before_read_at)
@@ -274,6 +491,7 @@ def verify_fresh_zero_after_on(lc: Any, deadline: Deadline, label: str) -> dict[
         and readback_zero
         and tx_match
         and not power_conflict
+        and not invalid_power_batch
         and all_valid_values_zero
         and public_zero
     )
@@ -297,6 +515,9 @@ def verify_fresh_zero_after_on(lc: Any, deadline: Deadline, label: str) -> dict[
         "readback": tx_dict.get("readback"),
         "readback_matches_request": tx_dict.get("readback_matches_request"),
         "power_values": list(power_values),
+        "invalid_power_frames": list(invalid_power_frames),
+        "invalid_power_frame_count": len(invalid_power_frames),
+        "power_batch_invalid": invalid_power_batch,
         "power_conflict": power_conflict,
         "power": getattr(lc, "power", None),
         "power_requested": getattr(lc, "power_requested", None),
@@ -694,26 +915,37 @@ def capture_for(
     rows: list[dict[str, Any]],
     deadline: Deadline | None = None,
     on_guard: "OnTimeGuard | None" = None,
+    cleanup_reserve_s: float = 0.0,
 ) -> int:
     """Synchronously capture scalar rows for a wall-clock window.
 
-    When a Deadline/OnTimeGuard is supplied it is checked before and after
-    each blocking frame read, so an overrun cannot wait for the loop-end check.
+    A full-window preflight runs before any wait/frame read; each blocking
+    frame read then checks that the cleanup reserve remains intact.  The
+    reserved cleanup itself is performed by callers without this helper.
     """
-    end = time.monotonic() + max(0.0, float(seconds))
+    duration = _validate_duration(seconds, "capture seconds")
+    reserve = _validate_duration(cleanup_reserve_s, "cleanup reserve seconds")
+    if deadline is not None or on_guard is not None:
+        require_operation_window(
+            deadline, on_guard, duration, f"capture {phase}",
+            cleanup_reserve_s=reserve,
+        )
+    end = time.monotonic() + max(0.0, duration)
     count = 0
     while True:
-        if deadline is not None:
-            deadline.check(f"capture {phase}")
-        if on_guard is not None:
-            on_guard.check(f"capture {phase}")
+        if deadline is not None or on_guard is not None:
+            require_operation_window(
+                deadline, on_guard, 0.0, f"capture {phase}",
+                cleanup_reserve_s=reserve,
+            )
         if time.monotonic() >= end:
             break
         image = camera.read_newest_image()
-        if deadline is not None:
-            deadline.check(f"capture {phase} read")
-        if on_guard is not None:
-            on_guard.check(f"capture {phase} read")
+        if deadline is not None or on_guard is not None:
+            require_operation_window(
+                deadline, on_guard, 0.0, f"capture {phase} read",
+                cleanup_reserve_s=reserve,
+            )
         host_ns = monotonic_ns()
         rows.append(frame_row(camera, image, phase=phase, host_monotonic_ns=host_ns))
         count += 1
@@ -771,6 +1003,7 @@ def transaction_summary(tx: dict[str, Any] | None) -> dict[str, Any] | None:
 def power_transaction_summary(tx: dict[str, Any] | None) -> dict[str, Any] | None:
     if not tx:
         return None
+    invalid = power_transaction_invalid_frames(tx)
     return {
         "requested": tx.get("requested"),
         "command_sent": tx.get("command_sent"),
@@ -778,6 +1011,12 @@ def power_transaction_summary(tx: dict[str, Any] | None) -> dict[str, Any] | Non
         "readback": tx.get("readback"),
         "readback_valid": tx.get("readback_valid"),
         "readback_matches_request": tx.get("readback_matches_request"),
+        "readback_rejected_reason": tx.get("readback_rejected_reason"),
+        "invalid_power_frame_count": len(invalid),
+        "power_batch_invalid": bool(invalid or (
+            isinstance(tx.get("response_parse"), dict)
+            and tx["response_parse"].get("power_conflict")
+        )),
         "power": tx.get("power"),
         "power_requested": tx.get("power_requested"),
         "power_query_valid": tx.get("power_query_valid"),

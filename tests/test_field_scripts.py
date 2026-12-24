@@ -77,6 +77,7 @@ class FakeLaser:
         on_ok=True,
         bad_steps=(),
         fresh_zero_ok=True,
+        invalid_power_percent_after_on=(),
     ):
         self.zero_ok = zero_ok
         self.zero_raises_after_on = zero_raises_after_on
@@ -84,6 +85,9 @@ class FakeLaser:
         self.on_ok = on_ok
         self.bad_steps = set(bad_steps)
         self.fresh_zero_ok = fresh_zero_ok
+        self.invalid_power_percent_after_on = set(
+            int(v) for v in invalid_power_percent_after_on
+        )
         self.calls = []
         self.on_calls = 0
         self.off_calls = 0
@@ -124,6 +128,11 @@ class FakeLaser:
             self.power_read_at_wall = self._read_clock
         else:
             self.power_query_valid = False
+        invalid_power_frames = []
+        if self.on_calls > 0 and percent in self.invalid_power_percent_after_on:
+            # Keep the public/readback fields "valid" here deliberately: the
+            # shared confirmation helper itself must reject the corrupted batch.
+            invalid_power_frames = ["aa 55 01 08 01 50 00 0d"]
         self.last_power_transaction = {
             "requested": percent,
             "command_sent": True,
@@ -133,8 +142,11 @@ class FakeLaser:
             "power": self.power,
             "power_requested": self.power_requested,
             "power_query_valid": self.power_query_valid,
+            "invalid_power_frame_count": len(invalid_power_frames),
+            "power_batch_invalid": bool(invalid_power_frames),
             "response_parse": {
                 "power_values": [percent] if readback_valid else [],
+                "invalid_power_frames": invalid_power_frames,
                 "power_conflict": False,
             },
         }
@@ -156,6 +168,38 @@ class FakeLaser:
                 raise TimeoutError("simulated laser_off timeout")
             return bool(outcome)
         return True
+
+
+class FakeClock:
+    """Monotonic clock used only to test time-budget preflight logic."""
+
+    def __init__(self, t=0.0):
+        self.t = float(t)
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += float(seconds)
+
+
+class ClockAdvancingLaser(FakeLaser):
+    """FakeLaser that jumps the shared clock when laser_on completes."""
+
+    def __init__(self, clock, advance_to, **kwargs):
+        super().__init__(**kwargs)
+        self.clock = clock
+        self.advance_to = float(advance_to)
+        self.off_clock_times = []
+
+    def laser_on(self, verify=True):
+        result = super().laser_on(verify=verify)
+        self.clock.t = self.advance_to
+        return result
+
+    def laser_off(self, verify=True):
+        self.off_clock_times.append(self.clock.t)
+        return super().laser_off(verify=verify)
 
 
 class FakeCamera:
@@ -285,7 +329,8 @@ class FakeDarkfieldCapture:
         self.dark_mean = float(dark_mean)
         self.ticker = ticker if ticker is not None else field_common.monotonic_ns
 
-    def __call__(self, camera, seconds, phase, rows, deadline=None, on_guard=None):
+    def __call__(self, camera, seconds, phase, rows, deadline=None, on_guard=None,
+                 cleanup_reserve_s=None):
         if "bright" in phase:
             cycle = int(str(phase).split("_")[1])
             mean = self.bright_means[cycle - 1]
@@ -535,6 +580,8 @@ class FieldScriptSafetyTests(unittest.TestCase):
                 deadline_cls=RecordingDeadline,
             )
         self.assertEqual(rc, 0, summary.get("error"))
+        self.assertTrue(summary["actual_laser_on_duration_known"])
+        self.assertIsNotNone(summary["actual_laser_on_duration_s"])
         calls = laser.calls
         on_index = calls.index(("laser_on",))
         before_on_nonzero = [
@@ -566,6 +613,8 @@ class FieldScriptSafetyTests(unittest.TestCase):
                 deadline_cls=RecordingDeadline,
             )
         self.assertEqual(rc, 0, summary.get("error"))
+        self.assertTrue(summary["actual_laser_on_duration_known"])
+        self.assertIsNotNone(summary["actual_laser_on_duration_s"])
         calls = laser.calls
         on_index = calls.index(("laser_on",))
         self.assertEqual(
@@ -1062,6 +1111,339 @@ class FieldScriptSafetyTests(unittest.TestCase):
             ]
             with self.assertRaises(SystemExit):
                 darkfield_recovery_test.main(args)
+
+    def test_deadline_sleep_does_not_shorten_and_preflight_reserves_cleanup(self):
+        clock = FakeClock()
+        with mock.patch.object(field_common, "time", clock):
+            deadline = field_common.Deadline(10.0)
+            clock.t = 9.0
+            with self.assertRaises(field_common.DeadlineExceeded):
+                deadline.sleep(2.0, "mock sleep")
+            self.assertEqual(clock.t, 9.0)  # never shortened sleep then continued
+            clock.t = 0.0
+            deadline2 = field_common.Deadline(10.0)
+            clock.t = 3.0
+            with self.assertRaises(field_common.DeadlineReserveExceeded):
+                field_common.require_operation_window(
+                    deadline2, None, 1.0, "mock op", cleanup_reserve_s=7.0
+                )
+
+    def test_on_time_reserve_blocks_ramp_before_power_step(self):
+        clock = FakeClock()
+        checkout = mock.Mock(return_value={"confirmed": True})
+        with mock.patch.object(field_common, "time", clock), \
+             mock.patch.object(
+                 darkfield_recovery_test, "checkout_power_step", checkout
+             ):
+            deadline = field_common.Deadline(180.0)
+            guard = field_common.OnTimeGuard(75.0)
+            guard.start("mock_ramp")
+            clock.t = 74.8
+            records = []
+            with self.assertRaises(field_common.OnTimeExceeded):
+                darkfield_recovery_test.ramp_to(
+                    None, 80, [0, 30, 50, 80], 2.0, deadline, records,
+                    "up", 3, guard,
+                )
+            self.assertEqual(records, [])
+            self.assertEqual(clock.t, 74.8)
+            checkout.assert_not_called()
+
+    def test_on_time_reserve_blocks_capture_before_settle(self):
+        clock = FakeClock()
+        capture = mock.Mock(return_value=1)
+        with mock.patch.object(field_common, "time", clock), \
+             mock.patch.object(darkfield_recovery_test, "capture_for", capture):
+            deadline = field_common.Deadline(180.0)
+            guard = field_common.OnTimeGuard(75.0)
+            guard.start("mock_capture")
+            clock.t = 74.8
+            with self.assertRaises(field_common.OnTimeExceeded):
+                darkfield_recovery_test.capture_phase(
+                    None, deadline, "mock_phase", 1.0, 0.5, [], guard
+                )
+            self.assertEqual(clock.t, 74.8)
+            capture.assert_not_called()
+
+    def test_total_budget_reserve_blocks_ramp_and_capture_before_sleep(self):
+        clock = FakeClock()
+        checkout = mock.Mock(return_value={"confirmed": True})
+        capture = FakeCapture()
+        with mock.patch.object(field_common, "time", clock), \
+             mock.patch.object(
+                 darkfield_recovery_test, "checkout_power_step", checkout
+             ):
+            deadline = field_common.Deadline(10.0)
+            guard = field_common.OnTimeGuard(100.0)
+            guard.start("mock_total")
+            clock.t = 1.0
+            records = []
+            with self.assertRaises(field_common.DeadlineExceeded):
+                darkfield_recovery_test.ramp_to(
+                    None, 80, [0, 30, 50, 80], 2.0, deadline, records,
+                    "up", 3, guard,
+                )
+            self.assertEqual(clock.t, 1.0)
+            checkout.assert_not_called()
+
+            clock2 = FakeClock()
+            with mock.patch.object(field_common, "time", clock2):
+                deadline2 = field_common.Deadline(9.0)
+                guard2 = field_common.OnTimeGuard(100.0)
+                guard2.start("mock_total_capture")
+                clock2.t = 1.0
+                with self.assertRaises(field_common.DeadlineExceeded):
+                    darkfield_recovery_test.capture_phase(
+                        None, deadline2, "mock_phase", 1.0, 0.5, [], guard2
+                    )
+                self.assertEqual(clock2.t, 1.0)
+                self.assertEqual(capture.errors, [])
+
+    def test_post_wait_window_preflight_blocks_before_waiting(self):
+        clock = FakeClock()
+        capture = FakeCapture()
+        with mock.patch.object(field_common, "time", clock):
+            deadline = field_common.Deadline(180.0)
+            guard = field_common.OnTimeGuard(75.0)
+            guard.start("mock_wait")
+            clock.t = 74.8
+            with self.assertRaises(field_common.OnTimeExceeded):
+                post_off_frame_stats.wait_window(
+                    deadline, 1.0, capture, "mock window", guard
+                )
+            self.assertEqual(clock.t, 74.8)
+
+        clock2 = FakeClock()
+        with mock.patch.object(field_common, "time", clock2):
+            deadline2 = field_common.Deadline(9.0)
+            guard2 = field_common.OnTimeGuard(100.0)
+            guard2.start("mock_wait_total")
+            clock2.t = 2.0
+            with self.assertRaises(field_common.DeadlineExceeded):
+                post_off_frame_stats.wait_window(
+                    deadline2, 1.0, capture, "mock window total", guard2
+                )
+            self.assertEqual(clock2.t, 2.0)
+
+    def test_preflight_failure_enters_cleanup_and_confirmed_off_is_recorded(self):
+        for entry in ("post", "dark"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                clock = FakeClock()
+                laser = ClockAdvancingLaser(clock, advance_to=74.8)
+                out = Path(tmp) / "out"
+                with mock.patch.object(field_common, "time", clock):
+                    if entry == "post":
+                        rc, summary = self._run_post(
+                            out, laser=laser, capture=FakeCapture(),
+                            deadline_cls=field_common.Deadline,
+                            extra=["--max-on-s", "75"],
+                        )
+                    else:
+                        rc, summary = self._run_dark(
+                            out, laser=laser,
+                            capture_fn=FakeDarkfieldCapture([200.0]),
+                            cycles=1, mode="power_zero",
+                            deadline_cls=field_common.Deadline,
+                            extra=["--max-on-s", "75"],
+                        )
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(laser.on_calls, 1)
+                self.assertFalse(any(
+                    c[0] == "set_power" and c[1] != 0 for c in laser.calls
+                ))
+                self.assertGreaterEqual(laser.off_calls, 2)
+                self.assertEqual(laser.off_clock_times[-1], 74.8)
+                self.assertTrue(
+                    summary["events"]["final_cleanup"]["off_confirmed"]
+                )
+                self.assertTrue(
+                    summary["checks"]["safety"]["final_cleanup"]
+                )
+                self.assertIn("insufficient continuous-on time", summary["error"])
+                self.assertIn("cleanup reserve", summary["error"])
+                self.assertTrue(summary["actual_laser_on_duration_known"])
+
+    def test_unconfirmed_off_marks_actual_on_duration_unknown(self):
+        scenarios = (
+            ("post", [True, False, True]),
+            ("dark", [True, False, True]),
+        )
+        for entry, off_plan in scenarios:
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser(off_plan=off_plan)
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture()
+                    )
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0]),
+                        cycles=1, mode="full_off_restart",
+                    )
+                self.assertNotEqual(rc, 0)
+                self.assertTrue(
+                    summary["events"]["final_cleanup"]["off_confirmed"]
+                )
+                self.assertFalse(summary["actual_laser_on_duration_known"])
+                self.assertIsNone(summary["actual_laser_on_duration_s"])
+                self.assertIsNone(summary["actual_laser_total_on_s"])
+                self.assertFalse(
+                    summary["on_time"]["actual_laser_on_duration_known"]
+                )
+                self.assertIsNone(summary["on_time"]["actual_laser_on_duration_s"])
+                self.assertTrue(summary["laser_off_confirmation_gaps"])
+                self.assertIn(
+                    "actual duration unknown",
+                    summary["actual_laser_on_duration_note"],
+                )
+                self.assertFalse(summary["checks"]["safety"]["within_max_on"])
+
+    def test_fresh_zero_rejects_mixed_power_frames_both_orders_and_valid_control(self):
+        from laser_controller import (
+            CMD_POWER,
+            LASER_OFF_FRAME,
+            LASER_OFF_DATA,
+            LASER_ON_FRAME,
+            LASER_ON_DATA,
+            STATUS_QUERY_FRAME,
+            LaserController,
+        )
+
+        def power_frame(value):
+            body = bytes([1, CMD_POWER, 1, value])
+            return b"\xaa\x55" + body + bytes([(-sum(body)) % 256, 13])
+
+        def state_frame(value):
+            body = bytes([1, 0x02, 1, value])
+            return b"\xaa\x55" + body + bytes([(-sum(body)) % 256, 13])
+
+        def make_controller(power_batches):
+            controller = LaserController()
+            controller.action_settle_s = 0.0
+            controller.status_interval_s = 0.0
+            controller.status_wait_s = 0.0
+            controller.status_queries_per_attempt = 1
+            controller.stable_reads_required = 1
+            state = {"value": LASER_OFF_DATA}
+            batches = [list(b) for b in power_batches]
+
+            def send(frame, wait_s=0):
+                if frame == LASER_ON_FRAME:
+                    state["value"] = LASER_ON_DATA
+                if frame == LASER_OFF_FRAME:
+                    state["value"] = LASER_OFF_DATA
+                if len(frame) > 3 and frame[3] == CMD_POWER:
+                    frames = batches.pop(0) if batches else []
+                elif frame == STATUS_QUERY_FRAME:
+                    frames = [state_frame(state["value"])]
+                else:
+                    frames = []
+                controller._update_state(frames)
+                return frames
+
+            controller._send = send
+            return controller
+
+        valid0 = power_frame(0)
+        bad_checksum = bytes.fromhex("AA 55 01 08 01 50 00 0D")
+        for label, second_batch in (
+            ("valid_then_bad", [valid0, bad_checksum]),
+            ("bad_then_valid", [bad_checksum, valid0]),
+        ):
+            with self.subTest(order=label):
+                controller = make_controller([[valid0], second_batch])
+                initial = field_common.independent_off(controller, "initial")
+                self.assertTrue(initial["both_confirmed"])
+                before = controller.power_read_at_monotonic
+                result = field_common.verify_fresh_zero_after_on(
+                    controller, field_common.Deadline(10.0), label
+                )
+                self.assertFalse(result["zero_confirmed"])
+                self.assertEqual(len(result["invalid_power_frames"]), 1)
+                self.assertTrue(result["power_batch_invalid"])
+                self.assertFalse(controller.power_query_valid)
+                self.assertFalse(controller.last_power_transaction["readback_valid"])
+                self.assertEqual(before, controller.power_read_at_monotonic)
+
+        with self.subTest(order="pure_valid_control"):
+            controller = make_controller([[valid0], [valid0]])
+            initial = field_common.independent_off(controller, "initial")
+            self.assertTrue(initial["both_confirmed"])
+            before = controller.power_read_at_monotonic
+            result = field_common.verify_fresh_zero_after_on(
+                controller, field_common.Deadline(10.0), "pure_valid"
+            )
+            self.assertTrue(result["zero_confirmed"])
+            self.assertEqual(result["invalid_power_frames"], [])
+            self.assertFalse(result["power_batch_invalid"])
+            self.assertTrue(controller.power_query_valid)
+            self.assertNotEqual(before, controller.power_read_at_monotonic)
+
+    def test_mixed_power_frames_rejected_in_fresh_zero_ramp_and_cleanup(self):
+        for entry in ("post", "dark"):
+            with self.subTest(entry=entry, stage="fresh/cleanup"), \
+                 tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser(invalid_power_percent_after_on=(0,))
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture()
+                    )
+                    laser_event = summary["events"]["laser_on"]
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0]), cycles=1,
+                    )
+                    laser_event = summary["events"]["laser_on"][0]
+                fresh = laser_event["fresh_zero"]
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(laser.on_calls, 1)
+                self.assertFalse(fresh["zero_confirmed"])
+                self.assertTrue(fresh["invalid_power_frames"])
+                self.assertTrue(fresh["power_batch_invalid"])
+                self.assertTrue(
+                    summary["events"]["final_cleanup"]["off_confirmed"]
+                )
+                self.assertFalse(
+                    summary["events"]["final_cleanup"]["zero_confirmed"]
+                )
+                self.assertGreaterEqual(laser.off_calls, 2)
+                self.assertFalse(any(
+                    c[0] == "set_power" and c[1] != 0 for c in laser.calls
+                ))
+
+            with self.subTest(entry=entry, stage="ramp"), \
+                 tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser(invalid_power_percent_after_on=(30,))
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture()
+                    )
+                    ramp_records = summary["events"]["ramp_up"]
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0]), cycles=1,
+                    )
+                    ramp_records = summary["events"]["ramp_steps"]
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(len(ramp_records), 1)
+                record = ramp_records[0]
+                self.assertEqual(record["requested"], 30)
+                self.assertFalse(record["confirmed"])
+                tx = record["transaction"]
+                self.assertTrue(tx["response_parse"]["invalid_power_frames"])
+                self.assertTrue(tx["power_batch_invalid"])
+                self.assertEqual(tx["invalid_power_frame_count"], 1)
+                self.assertGreaterEqual(laser.off_calls, 2)
+                self.assertFalse(any(
+                    c[0] == "set_power" and c[1] in (50, 80)
+                    for c in laser.calls
+                ))
 
     def test_roi_absolute_position_and_center_baseline(self):
         camera = FakeRoiCamera(770, 650)

@@ -10,15 +10,16 @@ fresh post-on 0% readback, or missing off confirmation aborts further
 opening and enters shutdown immediately.
 
 Total duration budget (`--max-total-s`) is separate from the continuous
-laser-on authorization (`--max-on-s`, required for --execute).  No image is
-saved: CSV rows are scalar statistics only, with camera ticks, frame numbers,
-host monotonic receive times and command-call timestamps.
+laser-on authorization (`--max-on-s`, required for --execute).  Ramp, capture
+and wait operations preflight both limits plus a zero/off confirmation reserve;
+if off confirmation is missing, actual on-duration is reported as unknown.
+No image is saved: CSV rows are scalar statistics only, with camera ticks,
+frame numbers, host monotonic receive times and command-call timestamps.
 """
 from __future__ import annotations
 
 import argparse
 import sys
-import time
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -31,6 +32,7 @@ from laser_camera_field_common import (  # noqa: E402
     BackgroundFrameCapture,
     Deadline,
     OnTimeGuard,
+    assess_actual_on_duration,
     configure_camera,
     independent_off,
     laser_on_with_fresh_zero,
@@ -42,6 +44,7 @@ from laser_camera_field_common import (  # noqa: E402
     ramp_up_levels,
     require_finite,
     require_new_output_dir,
+    require_operation_window,
     validate_ramp_ladder,
     write_frames_csv,
     write_json,
@@ -79,6 +82,11 @@ BUDGET = {
     "final_cleanup": 7.0,
     "capture_settle": 0.3,
 }
+
+# Reserve enough host-operation budget to attempt zero + laser_off and
+# confirm both before starting any ramp/capture/wait.  Cleanup itself never
+# uses deadline/preflight checks.
+CLEANUP_RESERVE_S = BUDGET["final_cleanup"]
 
 
 def planned_seconds(args) -> float:
@@ -149,17 +157,24 @@ def checkout_power_step(lc, percent: int, deadline: Deadline, label: str):
 
 
 def wait_window(deadline: Deadline, seconds: float, capture, stage: str,
-                on_guard: OnTimeGuard | None = None) -> None:
-    """Wait in short slices; abort early on deadline, on-time limit or camera error."""
-    remaining = max(0.0, float(seconds))
+                on_guard: OnTimeGuard | None = None,
+                cleanup_reserve_s: float = CLEANUP_RESERVE_S) -> None:
+    """Wait in short slices; abort before starting if cleanup reserve cannot fit."""
+    total = max(0.0, float(seconds))
+    require_operation_window(
+        deadline, on_guard, total, stage,
+        cleanup_reserve_s=cleanup_reserve_s,
+    )
+    remaining = total
     while remaining > 0:
-        deadline.check(stage)
-        if on_guard is not None:
-            on_guard.check(stage)
         if capture is not None and capture.errors:
             raise RuntimeError("camera capture error: " + "; ".join(capture.errors[:3]))
         chunk = min(0.1, remaining)
-        time.sleep(chunk)
+        require_operation_window(
+            deadline, on_guard, chunk, stage,
+            cleanup_reserve_s=cleanup_reserve_s,
+        )
+        deadline.sleep(chunk, stage)
         remaining -= chunk
     deadline.check(stage)
     if on_guard is not None:
@@ -369,6 +384,9 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
     run_completed = False
     sequence_error = None
     on_guard_error = None
+    # Keep partial command diagnostics visible even if an early failure aborts
+    # the sequence before the normal summary assembly below.
+    summary["events"]["ramp_up"] = ramp_records
     try:
         deadline.check("before laser connect")
         laser = laser_factory()
@@ -401,9 +419,16 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         camera.start_acquisition()
         capture = capture_factory(camera)
         capture.start()
+        require_operation_window(
+            deadline, None, 0.2, "capture thread settle",
+            cleanup_reserve_s=CLEANUP_RESERVE_S,
+        )
         deadline.sleep(0.2, "capture thread settle")
         capture.set_phase("baseline_off")
-        wait_window(deadline, args.baseline_s, capture, "baseline window")
+        wait_window(
+            deadline, args.baseline_s, capture, "baseline window",
+            cleanup_reserve_s=CLEANUP_RESERVE_S,
+        )
         baseline_rows = [r for r in capture.snapshot() if r.get("phase") == "baseline_off"]
         if not baseline_rows:
             raise RuntimeError("no baseline frames captured")
@@ -413,7 +438,16 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
 
         # Normal order: laser ON at 0%, confirm, immediately obtain a NEW 0%
         # power readback, then ramp power gradually up.
+        require_operation_window(
+            deadline, None,
+            BUDGET["laser_on"] + BUDGET["fresh_zero_readback"],
+            "before laser_on", cleanup_reserve_s=CLEANUP_RESERVE_S,
+        )
         on_guard.start("post_off_on_until_direct_off")
+        on_guard.require(
+            BUDGET["laser_on"] + BUDGET["fresh_zero_readback"],
+            "before laser_on", reserve_s=CLEANUP_RESERVE_S,
+        )
         on_record = laser_on_with_fresh_zero(laser, deadline, "laser_on_at_0pct")
         summary["events"]["laser_on"] = on_record
         on_ok = bool(on_record["confirmed"])
@@ -430,10 +464,20 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
                 "fresh post-on 0% power readback not confirmed; refusing dwell/ramp: "
                 f"{on_record['fresh_zero']}"
             )
+        require_operation_window(
+            deadline, on_guard, float(args.ramp_dwell_s), "dwell at 0%",
+            cleanup_reserve_s=CLEANUP_RESERVE_S,
+        )
         deadline.sleep(args.ramp_dwell_s, "dwell at 0%")
         on_guard.check("after 0% dwell")
 
         for level in ramp_up_levels(args.power, ladder):
+            require_operation_window(
+                deadline, on_guard,
+                BUDGET["power_step"] + float(args.ramp_dwell_s),
+                f"before ramp_up {level}pct",
+                cleanup_reserve_s=CLEANUP_RESERVE_S,
+            )
             on_guard.check(f"before ramp_up {level}pct")
             record = checkout_power_step(laser, level, deadline, f"ramp_up_{level}pct")
             ramp_records.append(record)
@@ -443,13 +487,20 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
                     f"power={record['power']} requested={record['power_requested']} "
                     f"valid={record['power_query_valid']} error={record['error']}"
                 )
+            require_operation_window(
+                deadline, on_guard, float(args.ramp_dwell_s),
+                f"dwell at {level}%", cleanup_reserve_s=CLEANUP_RESERVE_S,
+            )
             on_guard.check(f"after ramp_up {level}pct")
             deadline.sleep(args.ramp_dwell_s, f"dwell at {level}%")
             on_guard.check(f"after dwell at {level}%")
         summary["events"]["ramp_up"] = ramp_records
 
         capture.set_phase("laser_on_pre_off")
-        wait_window(deadline, args.pre_on_s, capture, "pre-off window", on_guard)
+        wait_window(
+            deadline, args.pre_on_s, capture, "pre-off window", on_guard,
+            cleanup_reserve_s=CLEANUP_RESERVE_S,
+        )
         capture.set_phase("off_command_window")
         on_guard.check("before direct off event")
         off_event = independent_off(laser, "direct_off_event")
@@ -480,7 +531,10 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
                 f"{off_event.get('zero_error')}"
             )
         capture.set_phase("post_off_window")
-        wait_window(deadline, args.post_off_s, capture, "post-off window")
+        wait_window(
+            deadline, args.post_off_s, capture, "post-off window",
+            cleanup_reserve_s=CLEANUP_RESERVE_S,
+        )
         rows = capture.snapshot()
         capture_errors = list(capture.errors)
         summary["phases"] = phase_summary(rows)
@@ -574,14 +628,31 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
             f"max-on-s={args.max_on_s:g}s exceeded "
             f"(max_episode={on_time_snapshot.get('max_episode_s')}s)"
         )
+    off_attempts = [
+        rec for rec in [initial_off, off_event, cleanup_result]
+        if rec is not None
+    ]
+    duration_assessment = assess_actual_on_duration(
+        on_time_snapshot, [on_record] if on_record is not None else [],
+        off_attempts, final_cleanup=cleanup_result,
+        final_cleanup_required=bool(laser is not None),
+    )
+    on_time_snapshot.update(duration_assessment)
     safety_checks = {
         "initial_off_zero": bool(initial_off and initial_off.get("both_confirmed")),
         "laser_on_at_0pct": bool(on_ok and on_power_zero_ok),
         "ramp_steps": bool(ramp_records) and all(r.get("confirmed") for r in ramp_records),
         "off_event_zero": bool(off_event and off_event.get("both_confirmed")),
         "final_cleanup": bool(cleanup_result and cleanup_result.get("both_confirmed")),
+        "actual_on_duration_known": bool(
+            duration_assessment["actual_laser_on_duration_known"]
+        ),
         "within_deadline": not deadline_exceeded,
-        "within_max_on": bool(on_time_snapshot.get("within_limit")) and not on_guard_error,
+        "within_max_on": bool(
+            on_time_snapshot.get("within_limit")
+            and duration_assessment["actual_laser_on_duration_known"]
+            and not on_guard_error
+        ),
     }
     data_checks = {
         "run_completed": bool(run_completed),
@@ -622,6 +693,23 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         "exceeded": bool(deadline_exceeded),
     }
     summary["on_time"] = on_time_snapshot
+    summary.update({
+        "actual_laser_on_duration_known": duration_assessment[
+            "actual_laser_on_duration_known"
+        ],
+        "actual_laser_on_duration_s": duration_assessment[
+            "actual_laser_on_duration_s"
+        ],
+        "actual_laser_total_on_s": duration_assessment[
+            "actual_laser_total_on_s"
+        ],
+        "laser_off_confirmation_gaps": duration_assessment[
+            "laser_off_confirmation_gaps"
+        ],
+        "actual_laser_on_duration_note": duration_assessment[
+            "actual_laser_on_duration_note"
+        ],
+    })
     if on_guard_error:
         summary["on_guard_error"] = on_guard_error
     if sequence_error:

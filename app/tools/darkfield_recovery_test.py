@@ -20,8 +20,11 @@ and at least three cycles for repeatability.  Thresholds are provisional
 until measured with the real baseline statistics.
 
 Hardware is touched only with BOTH ``--execute`` and ``--allow-laser-on``.
-Total duration budget and continuous-on authorization are separate.
-No images are saved; camera darkness is never accepted as proof of laser off.
+Total duration budget and continuous-on authorization are separate; preflight
+checks reserve cleanup (zero + off + confirmation) time before ramp/capture/
+wait operations.  If any on/off state confirmation is missing, actual laser-on
+duration is explicitly reported as unknown.  No images are saved; camera
+darkness is never accepted as proof of laser off.
 """
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ from laser_camera_field_common import (  # noqa: E402
     Deadline,
     MIN_REPEAT_CYCLES,
     OnTimeGuard,
+    assess_actual_on_duration,
     capture_for,
     configure_camera,
     independent_off,
@@ -52,6 +56,7 @@ from laser_camera_field_common import (  # noqa: E402
     ramp_up_levels,
     require_finite,
     require_new_output_dir,
+    require_operation_window,
     validate_ramp_ladder,
     write_frames_csv,
     write_json,
@@ -96,6 +101,11 @@ BUDGET = {
     "full_off": 7.0,
     "final_cleanup": 7.0,
 }
+
+# Reserve enough host-operation budget to attempt zero + laser_off and
+# confirm both before starting any ramp/capture/wait.  Cleanup itself never
+# uses deadline/preflight checks.
+CLEANUP_RESERVE_S = BUDGET["final_cleanup"]
 
 
 def planned_seconds(args) -> float:
@@ -235,10 +245,15 @@ def command_on(lc, deadline: Deadline, label: str):
 
 
 def ramp_to(lc, target, ladder, dwell_s, deadline, records, direction: str, cycle: int,
-            on_guard: OnTimeGuard | None = None):
+            on_guard: OnTimeGuard | None = None,
+            cleanup_reserve_s: float = CLEANUP_RESERVE_S):
     levels = ramp_up_levels(target, ladder) if direction == "up" else ramp_down_levels(target, ladder)
     for level in levels:
         label = f"cycle_{cycle}_{direction}_{level}pct"
+        require_operation_window(
+            deadline, on_guard, BUDGET["power_step"] + float(dwell_s),
+            f"before {label}", cleanup_reserve_s=cleanup_reserve_s,
+        )
         if on_guard is not None:
             on_guard.check(f"before {label}")
         record = checkout_power_step(lc, level, deadline, label)
@@ -249,20 +264,35 @@ def ramp_to(lc, target, ladder, dwell_s, deadline, records, direction: str, cycl
                 f"requested={record['power_requested']} "
                 f"valid={record['power_query_valid']} error={record['error']}"
             )
+        require_operation_window(
+            deadline, on_guard, float(dwell_s), f"dwell {label}",
+            cleanup_reserve_s=cleanup_reserve_s,
+        )
         if on_guard is not None:
             on_guard.check(f"after {label}")
-        deadline.sleep(dwell_s, f"dwell {label}")
+        deadline.sleep(float(dwell_s), f"dwell {label}")
         if on_guard is not None:
             on_guard.check(f"after dwell {label}")
 
 
 def capture_phase(camera, deadline, phase, seconds, settle_s, rows,
-                  on_guard: OnTimeGuard | None = None):
-    deadline.sleep(settle_s, f"settle before {phase}")
+                  on_guard: OnTimeGuard | None = None,
+                  cleanup_reserve_s: float = CLEANUP_RESERVE_S):
+    # Verify the complete settle+capture window AND the cleanup reserve before
+    # the first wait.  An insufficient remainder aborts into shutdown; it must
+    # not shorten the 2 s dwell or capture window.
+    require_operation_window(
+        deadline, on_guard, float(settle_s) + float(seconds),
+        f"before settle {phase}", cleanup_reserve_s=cleanup_reserve_s,
+    )
+    deadline.sleep(float(settle_s), f"settle before {phase}")
     deadline.check(f"before capture {phase}")
     if on_guard is not None:
         on_guard.check(f"before capture {phase}")
-    count = capture_for(camera, seconds, phase, rows, deadline, on_guard)
+    count = capture_for(
+        camera, seconds, phase, rows, deadline, on_guard,
+        cleanup_reserve_s=cleanup_reserve_s,
+    )
     deadline.check(f"after capture {phase}")
     if on_guard is not None:
         on_guard.check(f"after capture {phase}")
@@ -662,6 +692,10 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
     sequence_error = None
     run_completed = False
     on_guard_error = None
+    # Keep partial command diagnostics visible even if an early failure aborts
+    # the sequence before the normal summary assembly below.
+    summary["events"]["laser_on"] = on_records
+    summary["events"]["ramp_steps"] = ramp_records
     try:
         deadline.check("before laser connect")
         laser = laser_factory()
@@ -710,7 +744,16 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
         }
         # Approved order: laser ON at 0%, confirm, fresh 0% readback, then dwell/ramp.
         if args.mode == "power_zero":
+            require_operation_window(
+                deadline, None,
+                BUDGET["laser_on"] + BUDGET["fresh_zero_readback"],
+                "before initial laser_on", cleanup_reserve_s=CLEANUP_RESERVE_S,
+            )
             on_guard.start("power_zero_continuous_on")
+            on_guard.require(
+                BUDGET["laser_on"] + BUDGET["fresh_zero_readback"],
+                "before initial laser_on", reserve_s=CLEANUP_RESERVE_S,
+            )
             on_record = command_on(laser, deadline, "laser_on_at_0pct_initial")
             on_records.append(on_record)
             on_guard.check("after initial laser_on/fresh_zero")
@@ -721,6 +764,10 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
                     "fresh post-on 0% readback not confirmed; refusing dwell/cycles: "
                     f"{on_record.get('fresh_zero')}"
                 )
+            require_operation_window(
+                deadline, on_guard, float(args.ramp_dwell_s),
+                "dwell at 0% initial", cleanup_reserve_s=CLEANUP_RESERVE_S,
+            )
             deadline.sleep(args.ramp_dwell_s, "dwell at 0% initial")
             on_guard.check("after initial 0% dwell")
             for cycle in range(1, args.cycles + 1):
@@ -749,7 +796,18 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
                 deadline.check(f"cycle {cycle} entry")
                 if not current_off["both_confirmed"]:
                     raise RuntimeError(f"cycle {cycle}: previous full off not both confirmed")
+                require_operation_window(
+                    deadline, None,
+                    BUDGET["laser_on"] + BUDGET["fresh_zero_readback"],
+                    f"before cycle {cycle} laser_on",
+                    cleanup_reserve_s=CLEANUP_RESERVE_S,
+                )
                 on_guard.start(f"cycle_{cycle}_continuous_on")
+                on_guard.require(
+                    BUDGET["laser_on"] + BUDGET["fresh_zero_readback"],
+                    f"before cycle {cycle} laser_on",
+                    reserve_s=CLEANUP_RESERVE_S,
+                )
                 on_record = command_on(laser, deadline, f"cycle_{cycle}_laser_on_at_0pct")
                 on_records.append(on_record)
                 on_guard.check(f"cycle {cycle} after laser_on/fresh_zero")
@@ -760,6 +818,10 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
                         f"cycle {cycle}: fresh post-on 0% readback not confirmed; "
                         f"refusing dwell/ramp: {on_record.get('fresh_zero')}"
                     )
+                require_operation_window(
+                    deadline, on_guard, float(args.ramp_dwell_s),
+                    f"cycle {cycle} dwell at 0%", cleanup_reserve_s=CLEANUP_RESERVE_S,
+                )
                 deadline.sleep(args.ramp_dwell_s, f"cycle {cycle} dwell at 0%")
                 on_guard.check(f"cycle {cycle} after 0% dwell")
                 bright_phase = f"cycle_{cycle}_bright_{int(round(args.power))}pct"
@@ -770,6 +832,11 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
                                              args.bright_s, args.settle_s, rows, on_guard)
                 ramp_to(laser, args.power, ladder, args.ramp_dwell_s, deadline,
                         ramp_records, "down", cycle, on_guard)
+                require_operation_window(
+                    deadline, on_guard, float(args.settle_s),
+                    f"cycle {cycle} settle before full off",
+                    cleanup_reserve_s=CLEANUP_RESERVE_S,
+                )
                 deadline.sleep(args.settle_s, f"cycle {cycle} settle before full off")
                 on_guard.check(f"cycle {cycle} before full off")
                 cycle_off = independent_off(laser, f"cycle_{cycle}_full_off")
@@ -863,6 +930,16 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
             f"max-on-s={args.max_on_s:g}s exceeded "
             f"(max_episode={on_time_snapshot.get('max_episode_s')}s)"
         )
+    off_attempts = [
+        rec for rec in [initial_off, *full_off_records, final_cleanup]
+        if rec is not None
+    ]
+    duration_assessment = assess_actual_on_duration(
+        on_time_snapshot, on_records, off_attempts,
+        final_cleanup=final_cleanup,
+        final_cleanup_required=bool(laser is not None),
+    )
+    on_time_snapshot.update(duration_assessment)
     safety_checks = {
         "initial_off_zero": bool(initial_off and initial_off.get("both_confirmed")),
         "laser_on": bool(on_records) and all(
@@ -876,8 +953,15 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
                   and all(r.get("both_confirmed") for r in full_off_records))
         ),
         "final_cleanup": bool(final_cleanup and final_cleanup.get("both_confirmed")),
+        "actual_on_duration_known": bool(
+            duration_assessment["actual_laser_on_duration_known"]
+        ),
         "within_deadline": not deadline_exceeded,
-        "within_max_on": bool(on_time_snapshot.get("within_limit")) and not on_guard_error,
+        "within_max_on": bool(
+            on_time_snapshot.get("within_limit")
+            and duration_assessment["actual_laser_on_duration_known"]
+            and not on_guard_error
+        ),
     }
     experiment_checks = {
         "run_completed": bool(run_completed),
@@ -934,6 +1018,23 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
         "exceeded": bool(deadline_exceeded),
     }
     summary["on_time"] = on_time_snapshot
+    summary.update({
+        "actual_laser_on_duration_known": duration_assessment[
+            "actual_laser_on_duration_known"
+        ],
+        "actual_laser_on_duration_s": duration_assessment[
+            "actual_laser_on_duration_s"
+        ],
+        "actual_laser_total_on_s": duration_assessment[
+            "actual_laser_total_on_s"
+        ],
+        "laser_off_confirmation_gaps": duration_assessment[
+            "laser_off_confirmation_gaps"
+        ],
+        "actual_laser_on_duration_note": duration_assessment[
+            "actual_laser_on_duration_note"
+        ],
+    })
     if on_guard_error:
         summary["on_guard_error"] = on_guard_error
     if sequence_error:

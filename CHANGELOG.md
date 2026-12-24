@@ -1,5 +1,25 @@
 # 变更记录
 
+## v1.4.47（开发修正，未部署）
+
+- 总预算/连续开光保护改为操作前预检：`Deadline.require`、
+  `OnTimeGuard.require` 与共用 `require_operation_window` 在每次等待、
+  开光、升/降档步骤和采集前核对“完整操作 + 归零关光确认预留（7 s）”。
+  剩余不足时在操作开始前抛超时/预留不足并直接进入正常清理；不允许缩短
+  2 s 停留或采集窗口后继续；`Deadline.sleep` 不再按剩余时间截断。
+- 清理路径不使用预检，超时异常不会阻断 `independent_off` 的去零+关光尝试
+  与最终清理；新增操作预检的模拟时钟回归和真实入口清理验证。
+- 实际连续开光时长与关光确认绑定：只要任一开光状态或归零/关光确认缺失，
+  `actual_laser_on_duration_known=false`，数值字段为 `null`，并在 notes
+  写明原因；`within_max_on` 也要求实际时长可判定。即使确认成功，时长仍
+  标记为主机调用边界而非物理时刻。
+- 功率批次统一拒绝损坏帧：`LaserController` 的 `set_power` / `query_all`
+  / `_evaluate_frames` 以及共用 `power_readback_confirms`、
+  `verify_fresh_zero_after_on` 对含任意无效功率帧的批次一律不确认，保留
+  `invalid_power_frames` 等原始诊断；归零失败仍会独立调用 `laser_off`。
+- 补充反向/正向混合功率帧和纯有效包对照、模拟时钟与清理调用时间测试；
+  全套 226 项、现场脚本专项 43 项通过；未操作硬件、未部署、未启动心跳。
+
 ## v1.4.46（开发修正，未部署）
 
 - 开光后 0% 确认改为独立的新回读：`laser_on_with_fresh_zero` 在开光状态

@@ -264,7 +264,9 @@ class LaserController:
         # If no state frame is present, leave state untouched; callers that
         # need a fresh query invalidate their cache before sending it.
         power_conflict = len(set(power_values)) > 1
-        if not defer_commit and power_values and not power_conflict:
+        power_batch_invalid = bool(invalid_power_frames)
+        if (not defer_commit and power_values and not power_conflict
+                and not power_batch_invalid):
             self.power = power_values[-1]
             self.power_read_at_monotonic = time.perf_counter()
             self.power_read_at_wall = time.time()
@@ -275,6 +277,7 @@ class LaserController:
             "power_values": list(power_values),
             "invalid_power_frames": list(invalid_power_frames),
             "power_conflict": bool(power_conflict),
+            "power_batch_invalid": bool(power_batch_invalid),
             "state_after": self.state,
             "power_after": self.power,
         }
@@ -328,7 +331,8 @@ class LaserController:
         else:
             self.state = state_values[-1]
         power_conflict = len(set(power_values)) > 1
-        if power_values and not power_conflict:
+        power_batch_invalid = bool(invalid_power_frames)
+        if power_values and not power_conflict and not power_batch_invalid:
             self.power = power_values[-1]
             self.power_read_at_monotonic = time.perf_counter()
             self.power_read_at_wall = time.time()
@@ -338,8 +342,10 @@ class LaserController:
                 if self.power_requested is not None else None
             )
         else:
-            # No valid power, or conflicting power over the same query:
-            # restore the last conflict-free readback and its timestamps.
+            # No valid power, invalid power frame in the batch, or conflicting
+            # power over the same query: restore the last conflict-free
+            # readback and its timestamps.  Raw invalid frames stay in
+            # last_frame_parse for diagnosis.
             self.power = previous_power
             self.power_read_at_monotonic = previous_power_mono
             self.power_read_at_wall = previous_power_wall
@@ -352,6 +358,7 @@ class LaserController:
             "power_values": list(power_values),
             "invalid_power_frames": list(invalid_power_frames),
             "power_conflict": bool(power_conflict),
+            "power_batch_invalid": bool(power_batch_invalid),
             "state_after": self.state,
             "power_after": self.power,
         }
@@ -367,6 +374,7 @@ class LaserController:
             "power_read_at_monotonic": self.power_read_at_monotonic,
             "power_read_at_wall": self.power_read_at_wall,
             "power_conflict": bool(power_conflict),
+            "power_batch_invalid": bool(power_batch_invalid),
             "power_matches_request": self.power_readback_matches_request,
             "state_conflict": bool(state_conflict),
             "invalid_state_frame_count": len(invalid_state_frames),
@@ -411,9 +419,13 @@ class LaserController:
         parsed = self._evaluate_frames(frames)
         power_values = parsed.get("power_values", [])
         power_conflict = bool(parsed.get("power_conflict"))
+        invalid_power_frames = parsed.get("invalid_power_frames", []) or []
+        power_batch_invalid = bool(invalid_power_frames)
         tx["response_parse"] = parsed
         tx["frames"] = self._hex_frames(frames)
-        if power_values and not power_conflict:
+        tx["invalid_power_frame_count"] = len(invalid_power_frames)
+        tx["power_batch_invalid"] = bool(power_batch_invalid)
+        if power_values and not power_conflict and not power_batch_invalid:
             self.power = power_values[-1]
             self.power_read_at_monotonic = time.perf_counter()
             self.power_read_at_wall = time.time()
@@ -422,6 +434,13 @@ class LaserController:
             tx["readback"] = self.power
             tx["readback_valid"] = True
             tx["readback_matches_request"] = self.power_readback_matches_request
+        else:
+            if power_batch_invalid:
+                tx["readback_rejected_reason"] = "invalid_power_frames"
+            elif power_conflict:
+                tx["readback_rejected_reason"] = "power_conflict"
+            else:
+                tx["readback_rejected_reason"] = "no_valid_power_frame"
         tx["power"] = self.power
         tx["power_requested"] = self.power_requested
         tx["power_query_valid"] = self.power_query_valid

@@ -306,6 +306,99 @@ class LaserReadbackTests(unittest.TestCase):
         self.assertFalse(controller.power_query_valid)
         self.assertFalse(controller.last_power_transaction["readback_valid"])
 
+    def test_set_power_rejects_mixed_valid_and_corrupt_power_batches(self):
+        valid = response_frame(0x08, 0)
+        bad = bytes.fromhex("AA 55 01 08 01 50 00 0D")
+        for label, batch in (
+            ("valid_then_bad", [valid, bad]),
+            ("bad_then_valid", [bad, valid]),
+        ):
+            with self.subTest(order=label):
+                controller = make_controller()
+                controller.power = 80
+                controller.power_requested = 80
+                controller.power_query_valid = True
+                controller.power_read_at_monotonic = 12.5
+                controller.power_read_at_wall = 34.5
+                controller._send = lambda frame, wait_s=0.35, b=batch: b
+                self.assertEqual(controller.set_power(0), 0)
+                self.assertEqual(controller.power, 80)  # previous valid retained
+                self.assertEqual(controller.power_requested, 0)
+                self.assertFalse(controller.power_query_valid)
+                self.assertEqual(controller.power_read_at_monotonic, 12.5)
+                self.assertEqual(controller.power_read_at_wall, 34.5)
+                tx = controller.last_power_transaction
+                self.assertFalse(tx["readback_valid"])
+                self.assertIsNone(tx["readback"])
+                self.assertFalse(tx["readback_matches_request"])
+                self.assertEqual(tx["invalid_power_frame_count"], 1)
+                self.assertTrue(tx["power_batch_invalid"])
+                self.assertEqual(tx["readback_rejected_reason"], "invalid_power_frames")
+                self.assertEqual(len(tx["response_parse"]["invalid_power_frames"]), 1)
+                self.assertEqual(tx["response_parse"]["power_values"], [0])
+                self.assertTrue(controller.last_frame_parse["power_batch_invalid"])
+                self.assertEqual(
+                    len(controller.last_frame_parse["invalid_power_frames"]), 1
+                )
+
+    def test_set_power_accepts_pure_valid_power_batch_control(self):
+        controller = make_controller()
+        controller.power = 80
+        controller.power_query_valid = True
+        controller._send = lambda frame, wait_s=0.35: [response_frame(0x08, 0)]
+        self.assertEqual(controller.set_power(0), 0)
+        self.assertEqual(controller.power, 0)
+        self.assertTrue(controller.power_query_valid)
+        tx = controller.last_power_transaction
+        self.assertTrue(tx["readback_valid"])
+        self.assertEqual(tx["readback"], 0)
+        self.assertTrue(tx["readback_matches_request"])
+        self.assertEqual(tx["invalid_power_frame_count"], 0)
+        self.assertFalse(tx["power_batch_invalid"])
+        self.assertFalse(tx["response_parse"]["invalid_power_frames"])
+
+    def test_query_all_rejects_mixed_valid_and_corrupt_power_batches(self):
+        valid = response_frame(0x08, 0)
+        bad = bytes.fromhex("AA 55 01 08 01 50 00 0D")
+        for label, batch in (
+            ("valid_then_bad", [valid, bad]),
+            ("bad_then_valid", [bad, valid]),
+        ):
+            with self.subTest(order=label):
+                controller = make_controller()
+                controller.power = 80
+                controller.power_requested = 80
+                controller.power_query_valid = True
+                controller.power_read_at_monotonic = 12.5
+                controller.power_read_at_wall = 34.5
+                queue_batches(controller, [batch, [], [], []])
+                result = controller.query_all()
+                self.assertFalse(result["power_valid"])
+                self.assertIsNone(result["power"])
+                self.assertEqual(result["power_last_valid"], 80)
+                self.assertEqual(result["invalid_power_frame_count"], 1)
+                self.assertTrue(result["power_batch_invalid"])
+                self.assertFalse(result["power_conflict"])
+                self.assertEqual(controller.power, 80)
+                self.assertFalse(controller.power_query_valid)
+                self.assertEqual(controller.power_read_at_monotonic, 12.5)
+                self.assertIsNone(controller.power_readback_matches_request)
+                self.assertEqual(
+                    len(controller.last_frame_parse["invalid_power_frames"]), 1
+                )
+                self.assertTrue(controller.last_frame_parse["power_batch_invalid"])
+
+    def test_query_all_pure_valid_power_batch_control(self):
+        controller = make_controller()
+        controller.power_requested = 0
+        queue_batches(controller, [[response_frame(0x08, 0)], [], [], []])
+        result = controller.query_all()
+        self.assertTrue(result["power_valid"])
+        self.assertEqual(result["power"], 0)
+        self.assertEqual(result["invalid_power_frame_count"], 0)
+        self.assertFalse(result["power_batch_invalid"])
+        self.assertTrue(controller.power_query_valid)
+
     def test_query_all_cross_batch_conflict_restores_last_power(self):
         controller = make_controller()
         queue_batches(controller, [[response_frame(0x08, 80)]])
