@@ -1,5 +1,27 @@
 # 变更记录
 
+## v1.4.44（开发修正，未部署）
+
+- `query_all` 改为整次查询聚合后提交：解析期间暂缓缓存更新；跨批
+  on/off 状态冲突→`unknown`、跨批功率冲突→保留上次无冲突回读及其
+  时间戳；无有效回读或冲突时匹配标志为 `None`，不残留旧的 True。
+  返回结果增加 `state_conflict`、`power_matches_request`、无效帧计数
+  和查询错误字段，解析摘要保留全部批次的证据。
+- 串口拆帧按固定长度解析标准 8 字节响应（`AA 55 01 ...`），不再按首个
+  `0D` 截断；数据/校验字节为 `0D` 的合法功率帧（如 13%）可完整解析。
+  文本信息帧仍按 `0D` 终止；支持逐字节到达、粘包、噪声和截断后重同步。
+- 功率值严格限 0–100；255 等越界值不更新功率缓存并记入无效帧。
+- `LogicWindow.laser_off` 返回结构化结果：
+  `off_confirmed` 与 `zero_confirmed` 独立记录并保存到
+  `last_laser_off_result`；后者必须来自本次有效且等于 0% 的回读。
+  关光仍独立执行；仅关光确认时提示“已确认关光，功率归零未确认”。
+- 新增离线准备好的现场脚本（默认 dry-run，不打开设备）：
+  `app/tools/post_off_frame_stats.py`（关光后逐帧统计，不存图像）、
+  `app/tools/darkfield_recovery_test.py`（暗场归零及恢复重复性）、
+  `app/tools/global_formal_param_check.py`（Global 正式采集参数，仅相机）。
+  本轮未运行任何硬件脚本。
+- 新增/更新测试；全套 182 项通过（其中现场脚本仅有不打开硬件的冒烟/纯函数测试）。
+
 ## v1.4.43（开发修正，未部署）
 
 - 功率状态独立于请求：初始 `power=None`；新增 `power_requested`、

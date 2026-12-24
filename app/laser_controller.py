@@ -77,6 +77,8 @@ class LaserController:
         self.error = 0
         self.last_power_transaction: dict[str, Any] | None = None
         self.last_frame_parse: dict[str, Any] | None = None
+        # query_all() parses all batches before committing state/power once.
+        self._defer_cache_commit = False
         # A laser_on/off transaction is split into three independent facts:
         # 1) command write success, 2) a fresh stable device state, and
         # 3) (in field tests only) camera optical response.  The controller
@@ -141,18 +143,42 @@ class LaserController:
                     time.sleep(0.01)
             except Exception:
                 break
-        # 按 AA 55 起始、0D 结束拆帧
+        # Standard responses (AA 55 01 ... ) are fixed 8 bytes; their data or
+        # checksum byte may be 0D, so do not split them at the first 0D.  Text
+        # info frames (AA 55 53 ...) remain 0D-terminated.
         frames: list[bytes] = []
         i = 0
-        while i < len(buf):
-            if i + 1 < len(buf) and buf[i] == 0xAA and buf[i + 1] == 0x55:
-                j = buf.find(0x0D, i + 2)
+        size = len(buf)
+        while i + 1 < size:
+            if buf[i] != 0xAA or buf[i + 1] != 0x55:
+                i += 1
+                continue
+            if i + 2 >= size:
+                break
+            if buf[i + 2] == 0x53:  # ASCII info text
+                j = buf.find(0x0D, i + 3)
                 if j < 0:
                     break
                 frames.append(bytes(buf[i : j + 1]))
                 i = j + 1
-            else:
-                i += 1
+                continue
+            if buf[i + 2] == 0x01:  # fixed-length standard response
+                if i + 8 > size:
+                    break
+                candidate = bytes(buf[i : i + 8])
+                if candidate[7] != FRAME_END:
+                    # Truncated/misaligned/noisy header: resynchronize.
+                    i += 1
+                    continue
+                frames.append(candidate)
+                i += 8
+                continue
+            # Unknown AA55 response type: retain old 0D framing fallback.
+            j = buf.find(0x0D, i + 3)
+            if j < 0:
+                break
+            frames.append(bytes(buf[i : j + 1]))
+            i = j + 1
         return frames
 
     def _send(self, frame: bytes, wait_s: float = 0.35) -> list[bytes]:
@@ -218,18 +244,24 @@ class LaserController:
                     if not valid:
                         invalid_power_frames.append(frame.hex(" "))
                         continue
-                    power_values.append(int(frame[5]))
+                    value = int(frame[5])
+                    if 0 <= value <= 100:
+                        power_values.append(value)
+                    else:
+                        invalid_power_frames.append(frame.hex(" "))
                 elif cmd == 0x03 and valid:
                     self.error = int(frame[5])
         state_conflict = len(set(state_values)) > 1
-        if invalid_state_frames or state_conflict:
-            self.state = "unknown"
-        elif state_values:
-            self.state = state_values[-1]
+        defer_commit = bool(getattr(self, "_defer_cache_commit", False))
+        if not defer_commit:
+            if invalid_state_frames or state_conflict:
+                self.state = "unknown"
+            elif state_values:
+                self.state = state_values[-1]
         # If no state frame is present, leave state untouched; callers that
         # need a fresh query invalidate their cache before sending it.
         power_conflict = len(set(power_values)) > 1
-        if power_values and not power_conflict:
+        if not defer_commit and power_values and not power_conflict:
             self.power = power_values[-1]
             self.power_read_at_monotonic = time.monotonic()
             self.power_read_at_wall = time.time()
@@ -251,35 +283,47 @@ class LaserController:
 
     # ------------------------------------------------------------------
     def query_all(self) -> dict[str, Any]:
-        # This is a full fresh query.  A timeout or empty reply must not leave
-        # the previous state/power standing as if freshly confirmed.
+        # Parse the whole query into local aggregates first; commit only after
+        # all batches are known.  This prevents a cross-batch on/off or
+        # 50/0 conflict from leaving the last batch as a confirmed result.
+        previous_power = self.power
+        previous_power_mono = self.power_read_at_monotonic
+        previous_power_wall = self.power_read_at_wall
         self.state = "unknown"
         self.power_query_valid = False
+        self.power_readback_matches_request = None
+        state_values: list[str] = []
+        invalid_state_frames: list[str] = []
         power_values: list[int] = []
-        state_seen = False
+        invalid_power_frames: list[str] = []
+        query_errors: list[str] = []
+        self._defer_cache_commit = True
         try:
-            for frame in (
+            for query_frame in (
                 STATUS_QUERY_FRAME,
                 bytes.fromhex("55 AA 01 0A 01 01 F3 0D"),
                 bytes.fromhex("55 AA 01 05 01 01 F8 0D"),
+                b"CU?\r",
             ):
-                batch = self._send(frame)
+                try:
+                    batch = self._send(query_frame)
+                except Exception as exc:
+                    if query_frame == b"CU?\r":
+                        query_errors.append(str(exc))
+                        continue
+                    raise
                 parsed = self._evaluate_frames(batch)
+                state_values.extend(parsed.get("state_values", []))
+                invalid_state_frames.extend(parsed.get("invalid_state_frames", []))
                 power_values.extend(parsed.get("power_values", []))
-                if parsed.get("state_values"):
-                    state_seen = True
-            try:
-                batch = self._send(b"CU?\r")
-                parsed = self._evaluate_frames(batch)
-                power_values.extend(parsed.get("power_values", []))
-                if parsed.get("state_values"):
-                    state_seen = True
-            except Exception:
-                pass
+                invalid_power_frames.extend(parsed.get("invalid_power_frames", []))
         finally:
-            # The cached state is valid only if a fresh state frame was seen.
-            if not state_seen:
-                self.state = "unknown"
+            self._defer_cache_commit = False
+        state_conflict = len(set(state_values)) > 1
+        if invalid_state_frames or state_conflict or not state_values:
+            self.state = "unknown"
+        else:
+            self.state = state_values[-1]
         power_conflict = len(set(power_values)) > 1
         if power_values and not power_conflict:
             self.power = power_values[-1]
@@ -291,7 +335,23 @@ class LaserController:
                 if self.power_requested is not None else None
             )
         else:
-            self.power_query_valid = False
+            # No valid power, or conflicting power over the same query:
+            # restore the last conflict-free readback and its timestamps.
+            self.power = previous_power
+            self.power_read_at_monotonic = previous_power_mono
+            self.power_read_at_wall = previous_power_wall
+            self.power_readback_matches_request = None
+        self.last_frame_parse = {
+            "scope": "query_all",
+            "state_values": list(state_values),
+            "invalid_state_frames": list(invalid_state_frames),
+            "state_conflict": bool(state_conflict),
+            "power_values": list(power_values),
+            "invalid_power_frames": list(invalid_power_frames),
+            "power_conflict": bool(power_conflict),
+            "state_after": self.state,
+            "power_after": self.power,
+        }
         return {
             "info": self.info,
             "state": self.state,
@@ -304,6 +364,11 @@ class LaserController:
             "power_read_at_monotonic": self.power_read_at_monotonic,
             "power_read_at_wall": self.power_read_at_wall,
             "power_conflict": bool(power_conflict),
+            "power_matches_request": self.power_readback_matches_request,
+            "state_conflict": bool(state_conflict),
+            "invalid_state_frame_count": len(invalid_state_frames),
+            "invalid_power_frame_count": len(invalid_power_frames),
+            "query_errors": list(query_errors),
         }
 
     def set_power(self, percent: float) -> int:

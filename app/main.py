@@ -3300,45 +3300,69 @@ class LogicWindow(ModernUI):
             self.log_error(f"开光失败: {exc}")
 
     def laser_off(self):
-        """Attempt off and never report success for an unconfirmed state.
+        """Attempt off and record off-confirmed and zero-confirmed separately.
 
         set_power(0) and laser_off() are independent safety steps: a failure
-        or timeout in power zeroing must not skip the off command.  The return
-        value is True only when laser_off() confirms the off state.
+        or timeout in power zeroing must not skip the off command.  The
+        returned dict (and ``last_laser_off_result``) has separate
+        ``off_confirmed`` and ``zero_confirmed`` fields; callers must not treat
+        a single boolean as satisfying both.  ``zero_confirmed`` requires a
+        current valid device readback of 0%.
         """
+        result = {
+            "off_confirmed": False,
+            "zero_confirmed": False,
+            "power_error": None,
+            "off_error": None,
+            "timestamp": time.time(),
+        }
         if self.laser is None:
-            return False
+            self.last_laser_off_result = result
+            return result
         power_error = None
         off_error = None
-        power_ok = False
-        off_ok = False
+        zero_confirmed = False
+        off_confirmed = False
         try:
             # 先降到 0%，但失败不能阻止后面的关光命令。
             self.laser.set_power(0)
-            power_ok = True
         except Exception as exc:  # noqa: BLE001
             power_error = str(exc)
             self.log_error(f"激光功率归零失败: {exc}；继续尝试关光")
+        else:
+            # Only a valid readback from THIS zeroing command counts.
+            zero_confirmed = bool(
+                getattr(self.laser, "power_query_valid", False)
+                and getattr(self.laser, "power", None) == 0
+                and getattr(self.laser, "power_requested", 0) == 0
+            )
         try:
-            off_ok = bool(self.laser.laser_off())
+            off_confirmed = bool(self.laser.laser_off())
         except Exception as exc:  # noqa: BLE001
             off_error = str(exc)
             self.log_error(f"关光命令失败: {exc}")
+        result.update({
+            "off_confirmed": off_confirmed,
+            "zero_confirmed": zero_confirmed,
+            "power_error": power_error,
+            "off_error": off_error,
+        })
+        self.last_laser_off_result = result
         try:
             self.lbl_laser_status.setText(self._laser_status_text())
         except Exception:
             pass
-        if off_ok:
-            if power_error is not None:
-                self.log_warning(
-                    "激光器已确认关光，但功率归零命令异常；请检查驱动/串口"
-                )
-            else:
-                self.log_success("激光器已关光")
-            return True
-        detail = off_error or power_error or "无确认反馈"
-        self.log_error(f"关光状态未确认（{detail}），禁止视为已关光")
-        return False
+        if off_confirmed and zero_confirmed:
+            self.log_success("激光器已关光，功率回读 0%")
+        elif off_confirmed:
+            self.log_warning("已确认关光，功率归零未确认")
+        elif zero_confirmed:
+            detail = off_error or "无确认反馈"
+            self.log_error(f"功率回读 0%，但关光状态未确认（{detail}）")
+        else:
+            detail = off_error or power_error or "无确认反馈"
+            self.log_error(f"关光状态未确认（{detail}），功率归零也未确认")
+        return result
 
     def query_laser_error(self):
         if self.laser is None:

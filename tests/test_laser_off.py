@@ -20,16 +20,30 @@ class DummyLabel:
 
 
 class DummyLaser:
-    def __init__(self, power_fails=False, off_result=True, off_raises=False):
+    def __init__(
+        self,
+        power_fails=False,
+        off_result=True,
+        off_raises=False,
+        zero_succeeds=True,
+    ):
         self.power_fails = power_fails
         self.off_result = off_result
         self.off_raises = off_raises
+        self.zero_succeeds = zero_succeeds
+        self.power_query_valid = False
+        self.power_requested = None
+        self.power = None
         self.calls = []
 
     def set_power(self, percent):
         self.calls.append(("set_power", percent))
         if self.power_fails:
+            self.power_query_valid = False
             raise TimeoutError("simulated set_power timeout")
+        self.power_requested = percent
+        self.power_query_valid = bool(self.zero_succeeds)
+        self.power = percent if self.zero_succeeds else 80
         return percent
 
     def laser_off(self):
@@ -63,25 +77,50 @@ class LaserOffStatusTests(unittest.TestCase):
         laser = DummyLaser(power_fails=True, off_result=True)
         window = DummyWindow(laser)
         result = LogicWindow.laser_off(window)
-        self.assertTrue(result)
+        self.assertTrue(result["off_confirmed"])
+        self.assertFalse(result["zero_confirmed"])
         self.assertIn(("set_power", 0), laser.calls)
         self.assertIn(("laser_off",), laser.calls)
         self.assertFalse(any(kind == "success" for kind, _ in window.events))
-        self.assertTrue(any(kind == "warning" for kind, _ in window.events))
+        warnings = [msg for kind, msg in window.events if kind == "warning"]
+        self.assertIn("已确认关光，功率归零未确认", warnings)
 
-    def test_unconfirmed_off_never_logs_success_and_returns_false(self):
+    def test_off_confirmed_but_zero_not_confirmed_warns(self):
+        laser = DummyLaser(off_result=True, zero_succeeds=False)
+        window = DummyWindow(laser)
+        result = LogicWindow.laser_off(window)
+        self.assertTrue(result["off_confirmed"])
+        self.assertFalse(result["zero_confirmed"])
+        self.assertFalse(any(kind == "success" for kind, _ in window.events))
+        self.assertTrue(any(
+            kind == "warning" and msg == "已确认关光，功率归零未确认"
+            for kind, msg in window.events
+        ))
+
+    def test_both_confirmed_logs_success(self):
+        laser = DummyLaser(off_result=True, zero_succeeds=True)
+        window = DummyWindow(laser)
+        result = LogicWindow.laser_off(window)
+        self.assertTrue(result["off_confirmed"])
+        self.assertTrue(result["zero_confirmed"])
+        self.assertTrue(any(kind == "success" for kind, _ in window.events))
+
+    def test_unconfirmed_off_never_logs_success(self):
         for kwargs in ({"off_result": False}, {"off_raises": True}):
             laser = DummyLaser(**kwargs)
             window = DummyWindow(laser)
             result = LogicWindow.laser_off(window)
-            self.assertFalse(result)
+            self.assertFalse(result["off_confirmed"])
+            self.assertTrue(result["zero_confirmed"])
             self.assertIn(("laser_off",), laser.calls)
             self.assertFalse(any(kind == "success" for kind, _ in window.events))
             self.assertTrue(any(kind == "error" for kind, _ in window.events))
 
-    def test_no_laser_returns_false(self):
+    def test_no_laser_returns_separate_false_flags(self):
         window = DummyWindow(None)
-        self.assertFalse(LogicWindow.laser_off(window))
+        result = LogicWindow.laser_off(window)
+        self.assertFalse(result["off_confirmed"])
+        self.assertFalse(result["zero_confirmed"])
 
     def test_ui_shows_unconfirmed_power_instead_of_requested_value(self):
         fake_laser = types.SimpleNamespace(

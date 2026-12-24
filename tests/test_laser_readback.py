@@ -31,6 +31,37 @@ def response_frame(cmd: int, data: int) -> bytes:
     return bytes(frame)
 
 
+class FakePort:
+    """Minimal serial-like port for _read_frames tests (no hardware)."""
+
+    is_open = True
+
+    def __init__(self, data: bytes, bytewise: bool = False):
+        self.data = bytearray(data)
+        self.bytewise = bytewise
+
+    @property
+    def in_waiting(self) -> int:
+        return len(self.data)
+
+    def read(self, n: int) -> bytes:
+        size = 1 if self.bytewise else n
+        out = bytes(self.data[:size])
+        del self.data[:size]
+        return out
+
+
+def queue_batches(controller: LaserController, batches) -> None:
+    it = iter(batches)
+
+    def fake_send(frame, wait_s=0.35):
+        batch = next(it, [])
+        controller._update_state(batch)
+        return batch
+
+    controller._send = fake_send
+
+
 class LaserReadbackTests(unittest.TestCase):
     def test_on_invalidates_cache_and_requires_two_fresh_on_reads(self):
         controller = make_controller()
@@ -274,6 +305,94 @@ class LaserReadbackTests(unittest.TestCase):
         self.assertEqual(controller.power, 80)
         self.assertFalse(controller.power_query_valid)
         self.assertFalse(controller.last_power_transaction["readback_valid"])
+
+    def test_query_all_cross_batch_conflict_restores_last_power(self):
+        controller = make_controller()
+        queue_batches(controller, [[response_frame(0x08, 80)]])
+        self.assertEqual(controller.set_power(80), 80)
+        self.assertTrue(controller.power_query_valid)
+        self.assertTrue(controller.power_readback_matches_request)
+        last_power = controller.power
+        last_mono = controller.power_read_at_monotonic
+        last_wall = controller.power_read_at_wall
+
+        # All four batches empty: no valid power and no residual match flag.
+        queue_batches(controller, [[], [], [], []])
+        empty = controller.query_all()
+        self.assertIsNone(empty["power"])
+        self.assertFalse(empty["power_valid"])
+        self.assertIsNone(controller.power_readback_matches_request)
+        self.assertEqual(controller.power, last_power)
+        self.assertEqual(controller.power_read_at_monotonic, last_mono)
+        self.assertEqual(controller.power_read_at_wall, last_wall)
+
+        # Cross-batch on/50 then off/0: both state and power conflict.
+        queue_batches(controller, [
+            [response_frame(0x02, 0x0B), response_frame(0x08, 50)],
+            [response_frame(0x02, 0xB0), response_frame(0x08, 0)],
+            [],
+            [],
+        ])
+        cross = controller.query_all()
+        self.assertEqual(cross["state"], "unknown")
+        self.assertTrue(cross["state_conflict"])
+        self.assertTrue(cross["power_conflict"])
+        self.assertIsNone(cross["power"])
+        self.assertEqual(cross["power_last_valid"], 80)
+        self.assertIsNone(controller.power_readback_matches_request)
+        self.assertEqual(controller.power, 80)
+        self.assertEqual(controller.power_read_at_monotonic, last_mono)
+        self.assertEqual(controller.power_read_at_wall, last_wall)
+        self.assertEqual(
+            [v for v in controller.last_frame_parse["state_values"]],
+            ["on", "off"],
+        )
+
+    def test_power_value_outside_0_100_is_invalid(self):
+        controller = make_controller()
+        queue_batches(controller, [[response_frame(0x08, 255)]])
+        self.assertEqual(controller.set_power(0), 0)
+        self.assertIsNone(controller.power)
+        self.assertFalse(controller.power_query_valid)
+        self.assertIsNone(controller.power_readback_matches_request)
+        self.assertFalse(controller.last_power_transaction["readback_valid"])
+        self.assertIn(
+            "ff", " ".join(controller.last_frame_parse["invalid_power_frames"]).lower()
+        )
+
+    def test_read_frames_keeps_valid_13_percent_frame_with_data_0d(self):
+        controller = make_controller()
+        controller._ser = FakePort(response_frame(0x08, 13))
+        frames = controller._read_frames(0.03)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(len(frames[0]), 8)
+        self.assertTrue(LaserController._valid_response_frame(frames[0]))
+        parsed = controller._evaluate_frames(frames)
+        self.assertEqual(parsed["power_values"], [13])
+
+    def test_read_frames_bytewise_noise_sticky_and_resync(self):
+        on = response_frame(0x02, 0x0B)
+        p13 = response_frame(0x08, 13)
+        p50 = response_frame(0x08, 50)
+
+        # Byte-by-byte delivery of a 0D-containing valid frame.
+        controller = make_controller()
+        controller._ser = FakePort(p13, bytewise=True)
+        frames = controller._read_frames(0.05)
+        self.assertEqual(frames, [p13])
+
+        # Leading noise and two sticky frames.
+        controller = make_controller()
+        controller._ser = FakePort(b"\x00\xFF" + on + b"noise" + p50)
+        frames = controller._read_frames(0.05)
+        self.assertEqual(frames, [on, p50])
+
+        # Truncated frame immediately followed by a complete frame.
+        truncated = bytes.fromhex("AA 55 01 02 01 B0 0D")
+        controller = make_controller()
+        controller._ser = FakePort(truncated + p13)
+        frames = controller._read_frames(0.05)
+        self.assertEqual(frames, [p13])
 
 
 
