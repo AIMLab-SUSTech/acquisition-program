@@ -51,6 +51,23 @@ class AndorSdkError(RuntimeError):
         self.code = int(code)
 
 
+class AndorStreamTimeout(TimeoutError):
+    """验证模式下的取流超时；必须停止而不是自动重启采集。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        frame_index: int | None = None,
+        last_frame_index: int | None = None,
+        timeout_s: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.frame_index = frame_index
+        self.last_frame_index = last_frame_index
+        self.timeout_s = timeout_s
+
+
 # ---------------------------------------------------------------------------
 # SDK discovery
 # ---------------------------------------------------------------------------
@@ -317,6 +334,10 @@ class AndorCamera(Camera):
         self._prev_ticks: int | None = None
         self._wait_host_ns: int | None = None
         self.timing_log: list[dict] = []
+        # Opt-in verification mode: fail the capture on a stream timeout
+        # instead of the preview-friendly automatic acquisition restart.
+        self._verification_fail_fast = False
+        self.stream_events: list[dict[str, Any]] = []
 
         self._at, self._sdk_dir = _load_backend(sdk_dir)
         self._initialise_library()
@@ -509,6 +530,30 @@ class AndorCamera(Camera):
         self.last_timing = None
         self.last_timestamp_s = None
         self.timing_log = []
+        self.stream_events = []
+
+    def set_verification_mode(self, enabled: bool = True) -> None:
+        """Enable fail-fast stream verification for field validation.
+
+        The default remains ``False`` so the GUI preview keeps its existing
+        automatic timeout recovery.  Validation workflows enable this mode and
+        treat any recorded stream event as a failed capture.
+        """
+        self._verification_fail_fast = bool(enabled)
+        if enabled:
+            self.stream_events = []
+
+    def _record_stream_event(self, event: str, **fields: Any) -> None:
+        events = getattr(self, "stream_events", None)
+        if events is None:
+            events = []
+            self.stream_events = events
+        record = {
+            "event": str(event),
+            "host_perf_counter_ns": time.perf_counter_ns(),
+        }
+        record.update(fields)
+        events.append(record)
 
     def read_frame_with_timing(self):
         """Read one frame and return (image, timing)."""
@@ -1219,26 +1264,81 @@ class AndorCamera(Camera):
 
         The USB3 link occasionally stops delivering frames for a few seconds;
         in continuous mode the acquisition is restarted once automatically so
-        the live preview survives such a hiccup.
+        the live preview survives such a hiccup.  Field validation can call
+        ``set_verification_mode(True)`` to fail fast instead and record the
+        event for continuity validation.
         """
         if not self.is_grabbing:
             self.start_acquisition()
 
         try:
             pointer, size = self._wait_buffer(self._read_timeout())
-        except TimeoutError:
+        except TimeoutError as exc:
+            next_index = int(getattr(self, "_received", 0) or 0)
+            last_index: int | None = None
+            last_timing = getattr(self, "last_timing", None)
+            if isinstance(last_timing, dict) and last_timing.get("frame_index") is not None:
+                last_index = int(last_timing["frame_index"])
+            timeout_s = float(self._read_timeout())
+            self._record_stream_event(
+                "stream_timeout",
+                frame_index=next_index,
+                last_frame_index=last_index,
+                timeout_s=timeout_s,
+                trigger_mode=self._trigger_mode,
+                fail_fast=bool(getattr(self, "_verification_fail_fast", False)),
+            )
+            if getattr(self, "_verification_fail_fast", False):
+                raise AndorStreamTimeout(
+                    "Andor 取流超时（验证模式停止；"
+                    f"下一帧序号 {next_index}，超时 {timeout_s:.3f}s）",
+                    frame_index=next_index,
+                    last_frame_index=last_index,
+                    timeout_s=timeout_s,
+                ) from exc
             if self._trigger_mode == "continuous":
                 print("Andor 取流超时，正在重启采集...", flush=True)
+                self._record_stream_event(
+                    "auto_restart",
+                    frame_index=next_index,
+                    last_frame_index=last_index,
+                    reason="stream_timeout",
+                )
                 if not self.ensure_continuous():
                     raise RuntimeError(
                         "Andor 取流超时且重启采集失败，请重新“打开”相机"
                     )
-                pointer, size = self._wait_buffer(self._read_timeout())
+                try:
+                    pointer, size = self._wait_buffer(self._read_timeout())
+                except TimeoutError as retry_exc:
+                    self._record_stream_event(
+                        "stream_timeout",
+                        frame_index=next_index,
+                        last_frame_index=last_index,
+                        timeout_s=timeout_s,
+                        trigger_mode=self._trigger_mode,
+                        after_restart=True,
+                    )
+                    raise retry_exc
             else:
                 # 软触发帧可能被丢弃（USB 偶发停顿、或触发落在读出期间）。
                 # 重启采集会清空队列并重新进入软触发模式，再补发触发。
                 print("Andor 软触发帧超时，正在重启采集并补发触发...", flush=True)
+                self._record_stream_event(
+                    "auto_restart",
+                    frame_index=next_index,
+                    last_frame_index=last_index,
+                    reason="software_retry",
+                )
                 for attempt in range(2):
+                    if attempt:
+                        self._record_stream_event(
+                            "auto_restart",
+                            frame_index=next_index,
+                            last_frame_index=last_index,
+                            reason="software_retry",
+                            attempt=attempt + 1,
+                        )
                     self.stop_acquisition()
                     self.start_acquisition()
                     self._command("SoftwareTrigger")
@@ -1247,9 +1347,17 @@ class AndorCamera(Camera):
                             max(1.5, self._read_timeout())
                         )
                         break
-                    except TimeoutError:
+                    except TimeoutError as retry_exc:
+                        self._record_stream_event(
+                            "stream_timeout",
+                            frame_index=next_index,
+                            last_frame_index=last_index,
+                            timeout_s=timeout_s,
+                            trigger_mode=self._trigger_mode,
+                            after_restart=True,
+                        )
                         if attempt == 1:
-                            raise
+                            raise retry_exc
         self.last_timing = None
         try:
             image = self._decode(pointer, size)

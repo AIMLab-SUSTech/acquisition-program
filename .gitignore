@@ -24,6 +24,8 @@ app/data/
 !samples/**/*.h5
 !samples/**/*.tif
 !samples/README.md
+# 真实但仅含逐帧标量的 Global 时间戳回归样本（无图像）
+!tests/fixtures/*.csv
 
 # ---- 厂商 SDK / 离线安装包（体积大、不便再分发）----
 vendor/

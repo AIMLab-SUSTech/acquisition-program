@@ -851,9 +851,14 @@ def frame_row(
     }
 
 
-def write_frames_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+def write_frames_csv(
+    path: Path,
+    rows: list[dict[str, Any]],
+    fieldnames: list[str] | tuple[str, ...] | None = None,
+) -> None:
+    fields = FRAME_CSV_FIELDS if fieldnames is None else list(fieldnames)
     with Path(path).open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FRAME_CSV_FIELDS, extrasaction="ignore")
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -864,9 +869,6 @@ def phase_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
         by_phase.setdefault(str(row.get("phase", "")), []).append(row)
     result: dict[str, Any] = {}
     for phase, entries in by_phase.items():
-        means = [float(r["pixel_mean"]) for r in entries]
-        maxima = [int(r["pixel_max"]) for r in entries]
-
         def _optional_values(key: str) -> list[float]:
             values = []
             for entry in entries:
@@ -879,31 +881,42 @@ def phase_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
                     continue
             return values
 
+        means = _optional_values("pixel_mean")
+        maxima = _optional_values("pixel_max")
         p99s = _optional_values("pixel_p99")
         ge500 = _optional_values("count_ge_500")
         ge1000 = _optional_values("count_ge_1000")
         ge55000 = _optional_values("count_ge_55000")
+        host_key = (
+            "host_perf_counter_ns"
+            if any("host_perf_counter_ns" in r for r in entries)
+            else "host_monotonic_ns"
+        )
+        host_first = entries[0].get(host_key)
+        host_last = entries[-1].get(host_key)
         summary = {
             "frames": len(entries),
-            "mean_avg": round(sum(means) / len(means), 3),
-            "mean_min": min(means),
-            "mean_max": max(means),
-            "pixel_max": max(maxima),
-            "host_first_ns": entries[0]["host_monotonic_ns"],
-            "host_last_ns": entries[-1]["host_monotonic_ns"],
+            "mean_avg": (round(sum(means) / len(means), 3) if means else None),
+            "mean_min": (min(means) if means else None),
+            "mean_max": (max(means) if means else None),
+            "pixel_max": (int(max(maxima)) if maxima else None),
+            "host_first_ns": host_first,
+            "host_last_ns": host_last,
+            "pixel_p99_avg": (round(sum(p99s) / len(p99s), 3) if p99s else None),
+            "pixel_p99_max": (max(p99s) if p99s else None),
+            "count_ge_500_avg": (
+                round(sum(ge500) / len(ge500), 3) if ge500 else None
+            ),
+            "count_ge_500_max": (int(max(ge500)) if ge500 else None),
+            "count_ge_1000_avg": (
+                round(sum(ge1000) / len(ge1000), 3) if ge1000 else None
+            ),
+            "count_ge_1000_max": (int(max(ge1000)) if ge1000 else None),
+            "count_ge_55000_avg": (
+                round(sum(ge55000) / len(ge55000), 3) if ge55000 else None
+            ),
+            "count_ge_55000_max": (int(max(ge55000)) if ge55000 else None),
         }
-        if p99s:
-            summary["pixel_p99_avg"] = round(sum(p99s) / len(p99s), 3)
-            summary["pixel_p99_max"] = max(p99s)
-        if ge500:
-            summary["count_ge_500_avg"] = round(sum(ge500) / len(ge500), 3)
-            summary["count_ge_500_max"] = int(max(ge500))
-        if ge1000:
-            summary["count_ge_1000_avg"] = round(sum(ge1000) / len(ge1000), 3)
-            summary["count_ge_1000_max"] = int(max(ge1000))
-        if ge55000:
-            summary["count_ge_55000_avg"] = round(sum(ge55000) / len(ge55000), 3)
-            summary["count_ge_55000_max"] = int(max(ge55000))
         result[phase] = summary
     return result
 
