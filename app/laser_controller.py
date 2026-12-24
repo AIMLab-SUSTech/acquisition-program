@@ -33,6 +33,9 @@ CMD_STATE = 0x05
 
 LASER_ON_DATA = 0x0B
 LASER_OFF_DATA = 0xB0
+LASER_ON_FRAME = bytes.fromhex("55 AA 01 02 01 0B F1 0D")
+LASER_OFF_FRAME = bytes.fromhex("55 AA 01 02 01 B0 4C 0D")
+STATUS_QUERY_FRAME = bytes.fromhex("55 AA 01 06 01 0C EC 0D")
 
 
 class LaserError(RuntimeError):
@@ -62,6 +65,19 @@ class LaserController:
         self.state = "unknown"
         self.power = 0
         self.error = 0
+        # A laser_on/off transaction is split into three independent facts:
+        # 1) command write success, 2) a fresh stable device state, and
+        # 3) (in field tests only) camera optical response.  The controller
+        # records (1) and (2) in last_transaction; it never uses a cached state
+        # as confirmation and never infers "off" from a dark camera image.
+        self.action_attempts = 3
+        self.status_queries_per_attempt = 3
+        self.stable_reads_required = 2
+        self.action_settle_s = 0.2
+        self.status_wait_s = 0.35
+        self.status_interval_s = 0.12
+        self.action_retry_interval_s = 0.2
+        self.last_transaction: dict[str, Any] | None = None
 
     @staticmethod
     def ports() -> list[str]:
@@ -177,21 +193,133 @@ class LaserController:
         self.power = pct
         return pct
 
-    def laser_on(self, verify: bool = True) -> bool:
-        self._send(bytes.fromhex("55 AA 01 02 01 0B F1 0D"), wait_s=0.6)
+    @staticmethod
+    def _hex_frames(frames: list[bytes]) -> list[str]:
+        return [f.hex(" ") for f in frames]
+
+    def _perform_action(
+        self,
+        action: str,
+        command_frame: bytes,
+        target_state: str,
+        verify: bool,
+    ) -> bool:
+        """Send an on/off command and separately verify a fresh stable state.
+
+        The cached ``self.state`` is invalidated before every command and
+        before every status query.  With verify=True, success requires
+        ``stable_reads_required`` consecutive fresh status reads equal to the
+        target.  If no stable state is obtained, the command is resent (up to
+        ``action_attempts``); off is never inferred from the previous state or
+        from a camera image.  With verify=False only the immediate command
+        response is checked for API compatibility; the transaction is marked
+        verified=False and stable_state="unknown".
+        """
+        start = time.monotonic()
+        tx: dict[str, Any] = {
+            "action": action,
+            "target_state": target_state,
+            "cache_cleared": True,
+            "command_sent": False,
+            "command_attempts": 0,
+            "command_errors": [],
+            "command_responses": [],
+            "status_queries": [],
+            "last_observed_state": "unknown",
+            "stable_state": "unknown",
+            "confirmed": False,
+            "verified": False,
+        }
+        with self._lock:
+            self.state = "unknown"
+            try:
+                max_attempts = self.action_attempts if verify else 1
+                for attempt in range(1, max_attempts + 1):
+                    tx["command_attempts"] = attempt
+                    self.state = "unknown"
+                    try:
+                        command_frames = self._send(command_frame, wait_s=0.6)
+                    except Exception as exc:  # serial open/write/read failure
+                        tx["command_errors"].append(
+                            {"attempt": attempt, "error": str(exc)}
+                        )
+                        raise LaserError(f"{action} 命令发送失败: {exc}") from exc
+                    tx["command_sent"] = True
+                    tx["command_responses"].append({
+                        "attempt": attempt,
+                        "state_after_command": self.state,
+                        "frames": self._hex_frames(command_frames),
+                        "at_s": round(time.monotonic() - start, 3),
+                    })
+                    if not verify:
+                        tx["last_observed_state"] = self.state
+                        tx["command_response_matches_target"] = (
+                            self.state == target_state
+                        )
+                        break
+                    if self.action_settle_s > 0:
+                        time.sleep(self.action_settle_s)
+                    consecutive = 0
+                    for query in range(1, self.status_queries_per_attempt + 1):
+                        # Fresh query only; never let the command response or
+                        # an older query stand in for a new readback.
+                        self.state = "unknown"
+                        try:
+                            status_frames = self._send(
+                                STATUS_QUERY_FRAME, wait_s=self.status_wait_s
+                            )
+                        except Exception as exc:
+                            tx["status_queries"].append({
+                                "attempt": attempt,
+                                "query": query,
+                                "state": "query_error",
+                                "error": str(exc),
+                                "at_s": round(time.monotonic() - start, 3),
+                            })
+                            consecutive = 0
+                        else:
+                            observed = self.state
+                            tx["last_observed_state"] = observed
+                            tx["status_queries"].append({
+                                "attempt": attempt,
+                                "query": query,
+                                "state": observed,
+                                "frames": self._hex_frames(status_frames),
+                                "at_s": round(time.monotonic() - start, 3),
+                            })
+                            consecutive = (
+                                consecutive + 1 if observed == target_state else 0
+                            )
+                        if consecutive >= self.stable_reads_required:
+                            tx["confirmed"] = True
+                            tx["stable_state"] = target_state
+                            break
+                        if self.status_interval_s > 0:
+                            time.sleep(self.status_interval_s)
+                    if tx["confirmed"]:
+                        break
+                    if attempt < max_attempts and self.action_retry_interval_s > 0:
+                        time.sleep(self.action_retry_interval_s)
+                tx["verified"] = bool(verify)
+            finally:
+                tx["elapsed_s"] = round(time.monotonic() - start, 3)
+                tx["final_serial_state"] = self.state
+                self.last_transaction = tx
         if verify:
-            time.sleep(0.2)
-            self._send(bytes.fromhex("55 AA 01 06 01 0C EC 0D"), wait_s=0.3)
-        return self.state == "on"
+            return bool(tx["confirmed"])
+        return bool(tx.get("command_response_matches_target"))
+
+    def laser_on(self, verify: bool = True) -> bool:
+        # Invalidates cached state and independently verifies fresh on runs.
+        return self._perform_action(
+            "laser_on", LASER_ON_FRAME, "on", verify=verify
+        )
 
     def laser_off(self, verify: bool = True) -> bool:
-        # Do not accept a stale cached "off" state as fresh confirmation.
-        self.state = "unknown"
-        self._send(bytes.fromhex("55 AA 01 02 01 B0 4C 0D"), wait_s=0.6)
-        if verify:
-            time.sleep(0.2)
-            self._send(bytes.fromhex("55 AA 01 06 01 0C EC 0D"), wait_s=0.3)
-        return self.state == "off"
+        # Do not accept a stale cached "off" or a dark camera image as off.
+        return self._perform_action(
+            "laser_off", LASER_OFF_FRAME, "off", verify=verify
+        )
 
     def get_error(self) -> int:
         # ER? 查询故障

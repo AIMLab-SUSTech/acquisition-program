@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 import unittest
 from pathlib import Path
 
@@ -85,6 +85,10 @@ class LaserOffStatusTests(unittest.TestCase):
     def test_driver_does_not_accept_stale_off_state(self):
         controller = LaserController()
         controller.state = "off"
+        controller.action_settle_s = 0.0
+        controller.status_interval_s = 0.0
+        controller.action_retry_interval_s = 0.0
+        controller.status_wait_s = 0.0
         calls = []
 
         def fake_send(frame, wait_s=0.35):
@@ -94,7 +98,13 @@ class LaserOffStatusTests(unittest.TestCase):
         controller._send = fake_send
         self.assertFalse(controller.laser_off(verify=True))
         self.assertEqual(controller.state, "unknown")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 12)  # 3 command sends + 3x3 status queries
+        tx = controller.last_transaction
+        self.assertTrue(tx["command_sent"])
+        self.assertEqual(tx["command_attempts"], 3)
+        self.assertFalse(tx["confirmed"])
+        self.assertEqual(tx["stable_state"], "unknown")
+        self.assertEqual(tx["action"], "laser_off")
 
 
 if __name__ == "__main__":
