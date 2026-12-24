@@ -4,20 +4,22 @@
 
 - LaserController 的 on/off 事务现在独立记录并验证：
   - command_sent：串口命令写入是否成功（不代表设备已执行）；
-  - command_responses/status_queries：记录每次回读帧、时间、状态序列；
+  - command_responses/status_queries：记录每次回读帧、时间、状态序列及功率读数；
   - stable_state/confirmed：只有连续 2 次新鲜状态查询都等于目标才确认；
-    verify=True 时最多 3 次命令尝试，每次最多 3 次状态查询。
+    关光最多 3 次命令尝试，每次最多 3 次状态查询；开光只发送 1 次，
+    状态不一致不自动重发。
 - laser_on 在发送前和每次状态查询前清除缓存；不再用历史 on/off 状态
-  作为开光结果。命令回执自身的状态不单独作为稳定确认。
+  作为开光结果。命令回执自身的状态不单独作为稳定确认。开光状态未确认时
+  返回 False，由上层锁定后续任务，不盲重发开光命令。
 - laser_off 同样要求连续稳定的 off 回读；单次 off/旧缓存/相机画面较暗
   均不视为关光确认。命令发送失败仍抛出 LaserError 并在 last_transaction
   中留下 command_sent=false。
 - verify=False 仅保留兼容的单次命令回执语义，记录 verified=false、
   confirmed=false，不能作为安全关光确认。相机光学响应是独立交叉验证，
   不是驱动确认，也不能替代硬件联锁或关光确认。
-- 新增 tests/test_laser_readback.py 六项单元测试（缓存失效、两次新鲜读、
-  命令回执不单独确认、关光重发、单次 read 不确认、发送失败记录、
-  verify=False 语义）；更新旧测试。
+- 新增 tests/test_laser_readback.py 七项单元测试（缓存失效、两次新鲜读、
+  命令回执不单独确认、开光不盲重发、关光重发、单次 read 不确认、
+  发送失败记录、verify=False 语义）；更新旧测试。
 - 本版仅源码开发/离线测试，未构建或部署；真实串口/光闸/硬件联锁仍待现场。
 ## v1.4.41（开发修正，未部署）
 

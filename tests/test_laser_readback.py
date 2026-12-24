@@ -75,6 +75,30 @@ class LaserReadbackTests(unittest.TestCase):
         self.assertEqual(tx["stable_state"], "unknown")
         self.assertEqual(tx["command_responses"][0]["state_after_command"], "on")
 
+    def test_on_is_not_blindly_resent_when_state_unconfirmed(self):
+        controller = make_controller()
+        controller.action_attempts = 3  # off retry policy must not apply to ON
+        reads = iter(["off", "off", "off", "off", "off", "off"])
+        calls = []
+
+        def fake_send(frame, wait_s=0.35):
+            calls.append(frame)
+            if frame == LASER_ON_FRAME:
+                controller.state = "off"
+            elif frame == STATUS_QUERY_FRAME:
+                controller.state = next(reads, "unknown")
+            return []
+
+        controller._send = fake_send
+        self.assertFalse(controller.laser_on(verify=True))
+        tx = controller.last_transaction
+        self.assertEqual(tx["command_attempts"], 1)
+        self.assertEqual(len(tx["command_responses"]), 1)
+        self.assertEqual(len(tx["status_queries"]), 3)
+        self.assertEqual(calls.count(LASER_ON_FRAME), 1)
+        self.assertEqual(calls.count(STATUS_QUERY_FRAME), 3)
+        self.assertFalse(tx["confirmed"])
+
     def test_off_resends_command_after_unstable_reads_then_confirms(self):
         controller = make_controller()
         reads = iter(["on", "on", "on", "off", "off"])

@@ -70,6 +70,11 @@ class LaserController:
         # 3) (in field tests only) camera optical response.  The controller
         # records (1) and (2) in last_transaction; it never uses a cached state
         # as confirmation and never infers "off" from a dark camera image.
+        # ON is sent once per call: if the state remains inconsistent, return
+        # unconfirmed and let the upper layer lock the task rather than
+        # blindly re-issuing emission commands.  OFF, being fail-safe, may be
+        # resent up to action_attempts times to obtain a stable off state.
+        self.on_action_attempts = 1
         self.action_attempts = 3
         self.status_queries_per_attempt = 3
         self.stable_reads_required = 2
@@ -209,11 +214,14 @@ class LaserController:
         The cached ``self.state`` is invalidated before every command and
         before every status query.  With verify=True, success requires
         ``stable_reads_required`` consecutive fresh status reads equal to the
-        target.  If no stable state is obtained, the command is resent (up to
-        ``action_attempts``); off is never inferred from the previous state or
-        from a camera image.  With verify=False only the immediate command
-        response is checked for API compatibility; the transaction is marked
-        verified=False and stable_state="unknown".
+        target.  For laser_off, an unconfirmed state may resend the off command
+        up to ``action_attempts`` times (fail-safe).  For laser_on, the ON
+        command is sent at most ``on_action_attempts`` (default 1) time; if
+        still inconsistent, report unconfirmed and let the upper layer lock
+        the task.  Never blindly resend emission commands.  Off is never
+        inferred from the previous state or a camera image.  With verify=False
+        only the immediate command response is checked for API compatibility;
+        the transaction is marked verified=False and stable_state="unknown".
         """
         start = time.monotonic()
         tx: dict[str, Any] = {
@@ -233,7 +241,12 @@ class LaserController:
         with self._lock:
             self.state = "unknown"
             try:
-                max_attempts = self.action_attempts if verify else 1
+                if not verify:
+                    max_attempts = 1
+                elif action == "laser_on":
+                    max_attempts = self.on_action_attempts
+                else:
+                    max_attempts = self.action_attempts
                 for attempt in range(1, max_attempts + 1):
                     tx["command_attempts"] = attempt
                     self.state = "unknown"
@@ -248,6 +261,7 @@ class LaserController:
                     tx["command_responses"].append({
                         "attempt": attempt,
                         "state_after_command": self.state,
+                        "power_after_command": self.power,
                         "frames": self._hex_frames(command_frames),
                         "at_s": round(time.monotonic() - start, 3),
                     })
@@ -284,6 +298,7 @@ class LaserController:
                                 "attempt": attempt,
                                 "query": query,
                                 "state": observed,
+                                "power": self.power,
                                 "frames": self._hex_frames(status_frames),
                                 "at_s": round(time.monotonic() - start, 3),
                             })
