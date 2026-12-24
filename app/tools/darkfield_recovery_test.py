@@ -61,6 +61,7 @@ from laser_camera_field_common import (  # noqa: E402
     write_frames_csv,
     write_json,
 )
+from laser_timing import cleanup_budget_breakdown
 
 DEFAULTS = {
     "mode": "power_zero",
@@ -91,21 +92,22 @@ DEFAULTS = {
     "offset_y": 82,
 }
 
+# Cleanup budget is derived from the controller's retry/confirmation parameters
+# plus explicit serial/scheduling/capture-read allowances.  It is used for the
+# initial off, full-off cycles, final cleanup and every preflight reserve.
+CLEANUP_TIMING = cleanup_budget_breakdown()
+CLEANUP_RESERVE_S = CLEANUP_TIMING["total_s"]
+
 BUDGET = {
     "camera_setup": 3.0,
     "laser_connect": 2.0,
-    "initial_off": 7.0,
+    "initial_off": CLEANUP_RESERVE_S,
     "laser_on": 3.5,
     "fresh_zero_readback": 1.0,
     "power_step": 1.0,
-    "full_off": 7.0,
-    "final_cleanup": 7.0,
+    "full_off": CLEANUP_RESERVE_S,
+    "final_cleanup": CLEANUP_RESERVE_S,
 }
-
-# Reserve enough host-operation budget to attempt zero + laser_off and
-# confirm both before starting any ramp/capture/wait.  Cleanup itself never
-# uses deadline/preflight checks.
-CLEANUP_RESERVE_S = BUDGET["final_cleanup"]
 
 
 def planned_seconds(args) -> float:
@@ -615,6 +617,17 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
               "dwell=%.1fs" % args.ramp_dwell_s)
         print("Planned conservative seconds incl. serial/ramp/cleanup: %.1f / %.1f"
               % (planned, args.max_total_s))
+        print(
+            "Cleanup reserve (derived): %.2fs = controller %.2f + serial %.2f "
+            "+ scheduling %.2f + capture-read %.2f"
+            % (
+                CLEANUP_RESERVE_S,
+                CLEANUP_TIMING["controller_wait_s"],
+                CLEANUP_TIMING["serial_io_s"],
+                CLEANUP_TIMING["scheduling_s"],
+                CLEANUP_TIMING["capture_read_s"],
+            )
+        )
         print("Planned continuous-on seconds: %.1f; explicit --max-on-s: %s"
               % (planned_on, "not set (required for --execute)" if args.max_on_s is None
                  else "%.1fs" % args.max_on_s))
@@ -681,6 +694,8 @@ def main(argv=None, *, camera_factory=None, laser_factory=None):
         "planned_seconds": round(planned, 3),
         "planned_continuous_on_seconds": round(planned_on, 3),
         "max_on_s": args.max_on_s,
+        "cleanup_reserve_s": CLEANUP_RESERVE_S,
+        "cleanup_budget": CLEANUP_TIMING,
     }
     initial_off = None
     on_records = []

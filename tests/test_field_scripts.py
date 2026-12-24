@@ -1071,12 +1071,12 @@ class FieldScriptSafetyTests(unittest.TestCase):
 
     def test_planned_budgets_include_fresh_readback_baseline_and_settle(self):
         expected = {
-            ("post", 80): (48.3, 23.5),
-            ("post", 100): (51.3, 26.5),
-            ("power_zero", 80): (88.0, 75.0),
-            ("power_zero", 100): (106.0, 93.0),
-            ("full_off_restart", 80): (123.5, 33.5),
-            ("full_off_restart", 100): (141.5, 39.5),
+            ("post", 80): (56.04, 26.08),
+            ("post", 100): (59.04, 29.08),
+            ("power_zero", 80): (93.16, 77.58),
+            ("power_zero", 100): (111.16, 95.58),
+            ("full_off_restart", 80): (136.4, 36.08),
+            ("full_off_restart", 100): (154.4, 42.08),
         }
         for power in (80, 100):
             post_args = types.SimpleNamespace(**post_off_frame_stats.DEFAULTS)
@@ -1125,7 +1125,8 @@ class FieldScriptSafetyTests(unittest.TestCase):
             clock.t = 3.0
             with self.assertRaises(field_common.DeadlineReserveExceeded):
                 field_common.require_operation_window(
-                    deadline2, None, 1.0, "mock op", cleanup_reserve_s=7.0
+                    deadline2, None, 1.0, "mock op",
+                    cleanup_reserve_s=post_off_frame_stats.CLEANUP_RESERVE_S,
                 )
 
     def test_on_time_reserve_blocks_ramp_before_power_step(self):

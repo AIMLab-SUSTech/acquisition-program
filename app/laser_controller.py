@@ -22,6 +22,20 @@ from typing import Any
 import serial
 from serial.tools import list_ports
 
+from laser_timing import (
+    ACTION_COMMAND_WAIT_S,
+    DEFAULT_ACTION_ATTEMPTS,
+    DEFAULT_ACTION_RETRY_INTERVAL_S,
+    DEFAULT_ACTION_SETTLE_S,
+    DEFAULT_ON_ACTION_ATTEMPTS,
+    DEFAULT_STABLE_READS_REQUIRED,
+    DEFAULT_STATUS_INTERVAL_S,
+    DEFAULT_STATUS_QUERIES_PER_ATTEMPT,
+    DEFAULT_STATUS_WAIT_S,
+    POWER_COMMAND_WAIT_S,
+    cleanup_budget_breakdown,
+)
+
 FRAME_PREFIX = bytes([0x55, 0xAA, 0x01])
 FRAME_END = 0x0D
 
@@ -91,15 +105,19 @@ class LaserController:
         # unconfirmed and let the upper layer lock the task rather than
         # blindly re-issuing emission commands.  OFF, being fail-safe, may be
         # resent up to action_attempts times to obtain a stable off state.
-        self.on_action_attempts = 1
-        self.action_attempts = 3
-        self.status_queries_per_attempt = 3
-        self.stable_reads_required = 2
-        self.action_settle_s = 0.2
-        self.status_wait_s = 0.35
-        self.status_interval_s = 0.12
-        self.action_retry_interval_s = 0.2
+        self.on_action_attempts = DEFAULT_ON_ACTION_ATTEMPTS
+        self.action_attempts = DEFAULT_ACTION_ATTEMPTS
+        self.status_queries_per_attempt = DEFAULT_STATUS_QUERIES_PER_ATTEMPT
+        self.stable_reads_required = DEFAULT_STABLE_READS_REQUIRED
+        self.action_settle_s = DEFAULT_ACTION_SETTLE_S
+        self.status_wait_s = DEFAULT_STATUS_WAIT_S
+        self.status_interval_s = DEFAULT_STATUS_INTERVAL_S
+        self.action_retry_interval_s = DEFAULT_ACTION_RETRY_INTERVAL_S
         self.last_transaction: dict[str, Any] | None = None
+
+    def cleanup_timing(self) -> dict[str, Any]:
+        """Cleanup budget derived from this instance's retry parameters."""
+        return cleanup_budget_breakdown(self)
 
     @staticmethod
     def ports() -> list[str]:
@@ -409,7 +427,7 @@ class LaserController:
             "readback_matches_request": None,
         }
         try:
-            frames = self._send(frame, wait_s=0.25)
+            frames = self._send(frame, wait_s=POWER_COMMAND_WAIT_S)
         except Exception as exc:
             tx["command_errors"].append(str(exc))
             tx["elapsed_s"] = round(time.monotonic() - start, 3)
@@ -501,7 +519,9 @@ class LaserController:
                     tx["command_attempts"] = attempt
                     self.state = "unknown"
                     try:
-                        command_frames = self._send(command_frame, wait_s=0.6)
+                        command_frames = self._send(
+                            command_frame, wait_s=ACTION_COMMAND_WAIT_S
+                        )
                     except Exception as exc:  # serial open/write/read failure
                         tx["command_errors"].append(
                             {"attempt": attempt, "error": str(exc)}
