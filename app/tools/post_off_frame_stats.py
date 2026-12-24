@@ -1,14 +1,18 @@
 """Post-laser-off per-frame statistics entry (prepared, not field-run).
 
 Hardware is touched only with BOTH ``--execute`` and ``--allow-laser-on``.
-Sequence (normal order): confirm full off/zero -> laser ON at 0% -> dwell ->
-normal ramp-up through the configured levels (2 s default per step) -> capture
-pre-off frames -> direct off event (zero request and off command recorded
-separately) -> post-off frames.  Any missing initial/step readback or missing
-off confirmation aborts further opening and enters shutdown immediately.
+Sequence (normal order): confirm full off/zero -> laser ON at 0% -> fresh
+post-on 0% power readback (new transaction/time) -> dwell -> normal ramp-up
+through the configured levels (2 s default per step) -> capture pre-off
+frames -> direct off event (zero request and off-call boundaries recorded
+separately) -> post-off frames.  Any missing initial/step readback, missing
+fresh post-on 0% readback, or missing off confirmation aborts further
+opening and enters shutdown immediately.
 
-No image is saved: CSV rows are scalar statistics only, with camera ticks,
-frame numbers, host monotonic receive times and command timestamps.
+Total duration budget (`--max-total-s`) is separate from the continuous
+laser-on authorization (`--max-on-s`, required for --execute).  No image is
+saved: CSV rows are scalar statistics only, with camera ticks, frame numbers,
+host monotonic receive times and command-call timestamps.
 """
 from __future__ import annotations
 
@@ -26,16 +30,19 @@ for p in (str(APP_DIR), str(TOOLS_DIR)):
 from laser_camera_field_common import (  # noqa: E402
     BackgroundFrameCapture,
     Deadline,
+    OnTimeGuard,
     configure_camera,
     independent_off,
+    laser_on_with_fresh_zero,
     monotonic_ns,
     parse_ramp_levels,
     phase_summary,
     power_readback_confirms,
     power_transaction_summary,
     ramp_up_levels,
+    require_finite,
     require_new_output_dir,
-    transaction_summary,
+    validate_ramp_ladder,
     write_frames_csv,
     write_json,
 )
@@ -54,6 +61,7 @@ DEFAULTS = {
     "ramp_levels": "0,30,50,80,100",
     "ramp_dwell_s": 2.0,
     "max_total_s": 60.0,
+    "max_on_s": None,
     "min_bright_contrast": 50.0,
 }
 
@@ -66,6 +74,7 @@ BUDGET = {
     "initial_off": 7.0,
     "laser_on": 3.5,
     "power_step": 1.0,
+    "fresh_zero_readback": 1.0,
     "direct_off": 7.0,
     "final_cleanup": 7.0,
     "capture_settle": 0.3,
@@ -82,12 +91,27 @@ def planned_seconds(args) -> float:
         + BUDGET["capture_settle"]
         + float(args.baseline_s)
         + BUDGET["laser_on"]
+        + BUDGET["fresh_zero_readback"]
         + (1 + len(up)) * float(args.ramp_dwell_s)
         + len(up) * BUDGET["power_step"]
         + float(args.pre_on_s)
         + BUDGET["direct_off"]
         + float(args.post_off_s)
         + BUDGET["final_cleanup"]
+    )
+
+
+def planned_on_seconds(args) -> float:
+    """Conservative continuous laser-on estimate for the approved sequence."""
+    ladder = parse_ramp_levels(args.ramp_levels)
+    up = ramp_up_levels(args.power, ladder)
+    return (
+        BUDGET["laser_on"]
+        + BUDGET["fresh_zero_readback"]
+        + (1 + len(up)) * float(args.ramp_dwell_s)
+        + len(up) * BUDGET["power_step"]
+        + float(args.pre_on_s)
+        + BUDGET["direct_off"]
     )
 
 
@@ -124,17 +148,22 @@ def checkout_power_step(lc, percent: int, deadline: Deadline, label: str):
     return record
 
 
-def wait_window(deadline: Deadline, seconds: float, capture, stage: str) -> None:
-    """Wait in short slices; abort early on deadline or camera-thread error."""
+def wait_window(deadline: Deadline, seconds: float, capture, stage: str,
+                on_guard: OnTimeGuard | None = None) -> None:
+    """Wait in short slices; abort early on deadline, on-time limit or camera error."""
     remaining = max(0.0, float(seconds))
     while remaining > 0:
         deadline.check(stage)
+        if on_guard is not None:
+            on_guard.check(stage)
         if capture is not None and capture.errors:
             raise RuntimeError("camera capture error: " + "; ".join(capture.errors[:3]))
         chunk = min(0.1, remaining)
         time.sleep(chunk)
         remaining -= chunk
     deadline.check(stage)
+    if on_guard is not None:
+        on_guard.check(stage)
     if capture is not None and capture.errors:
         raise RuntimeError("camera capture error: " + "; ".join(capture.errors[:3]))
 
@@ -151,11 +180,11 @@ def baseline_brightness(rows):
     }
 
 
-def post_off_analysis(rows, off_request_ns, brightness):
+def post_off_analysis(rows, off_call_ns, brightness):
     if not rows or brightness is None:
         return None
     threshold_max = int(brightness["max_pixel_max"]) + 150
-    post = [r for r in rows if int(r["host_monotonic_ns"]) >= off_request_ns]
+    post = [r for r in rows if int(r["host_monotonic_ns"]) >= off_call_ns]
     bright = [r for r in post if int(r["pixel_max"]) > threshold_max]
     last_bright = bright[-1] if bright else None
     return {
@@ -164,8 +193,8 @@ def post_off_analysis(rows, off_request_ns, brightness):
         "post_off_bright_frames": len(bright),
         "last_bright_frame": None if last_bright is None else {
             "host_monotonic_ns": int(last_bright["host_monotonic_ns"]),
-            "host_relative_to_off_command_s": round(
-                (int(last_bright["host_monotonic_ns"]) - int(off_request_ns)) / 1e9, 6
+            "host_relative_to_off_call_boundary_s": round(
+                (int(last_bright["host_monotonic_ns"]) - int(off_call_ns)) / 1e9, 6
             ),
             "frame_index": last_bright.get("frame_index"),
             "camera_timestamp_ticks": last_bright.get("camera_timestamp_ticks"),
@@ -173,11 +202,15 @@ def post_off_analysis(rows, off_request_ns, brightness):
             "pixel_max": last_bright["pixel_max"],
             "pixel_mean": last_bright["pixel_mean"],
         },
+        "timing_scope": (
+            "reference is host monotonic call boundary immediately before the "
+            "laser_off Python call, after the zero request; not serial transmit "
+            "or physical light-off time"
+        ),
         "note": (
-            "Reference time is the actual laser_off command, not the earlier "
-            "power-zero request.  Host receive times are recorded; camera ticks "
-            "are SDK metadata and are not clock-aligned to the host.  Do not "
-            "infer physical off latency without independent alignment."
+            "Host receive times are recorded; camera ticks are SDK metadata and "
+            "are not clock-aligned to the host.  Do not infer physical off "
+            "latency without independent alignment."
         ),
     }
 
@@ -205,35 +238,68 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
     ap.add_argument("--pre-on-s", type=float, default=DEFAULTS["pre_on_s"])
     ap.add_argument("--post-off-s", type=float, default=DEFAULTS["post_off_s"])
     ap.add_argument("--max-total-s", type=float, default=DEFAULTS["max_total_s"])
+    ap.add_argument("--max-on-s", type=float, default=DEFAULTS["max_on_s"],
+                    help="separate continuous-on authorization; required for --execute")
     ap.add_argument("--min-bright-contrast", type=float,
                     default=DEFAULTS["min_bright_contrast"])
     ap.add_argument("--cooling", action="store_true")
     args = ap.parse_args(argv)
 
-    if not (0 < args.power <= 100):
-        ap.error("--power must be within (0, 100]")
-    if min(args.baseline_s, args.pre_on_s, args.post_off_s, args.ramp_dwell_s) < 0:
-        ap.error("durations must be non-negative")
+    try:
+        require_finite("--power", args.power, minimum=0.0,
+                       maximum=100.0, allow_minimum=False)
+        for name, allow_zero in (
+            ("--baseline-s", True), ("--pre-on-s", True), ("--post-off-s", True),
+        ):
+            require_finite(name, getattr(args, name[2:].replace("-", "_")),
+                           minimum=0.0, allow_minimum=allow_zero)
+        require_finite("--ramp-dwell-s", args.ramp_dwell_s, minimum=0.0,
+                       allow_minimum=True)
+        require_finite("--max-total-s", args.max_total_s, minimum=0.0,
+                       allow_minimum=False)
+        require_finite("--exposure-ms", args.exposure_ms, minimum=0.0,
+                       allow_minimum=False)
+        require_finite("--period-ms", args.period_ms, minimum=0.0,
+                       allow_minimum=False)
+        require_finite("--min-bright-contrast", args.min_bright_contrast,
+                       minimum=0.0, allow_minimum=True)
+        if args.max_on_s is not None:
+            require_finite("--max-on-s", args.max_on_s, minimum=0.0,
+                           allow_minimum=False)
+    except ValueError as exc:
+        ap.error(str(exc))
     if args.ramp_dwell_s < 2.0:
         ap.error("--ramp-dwell-s must be >= 2.0 for the approved field sequence")
-    if args.max_total_s <= 0:
-        ap.error("--max-total-s must be positive")
-    ladder = parse_ramp_levels(args.ramp_levels)
+    try:
+        ladder = parse_ramp_levels(args.ramp_levels)
+        validate_ramp_ladder(ladder, args.power)
+    except ValueError as exc:
+        ap.error(str(exc))
     planned = planned_seconds(args)
+    planned_on = planned_on_seconds(args)
     if planned > args.max_total_s:
         ap.error(
             f"planned sequence {planned:.1f}s (serial+ramp+cleanup) exceeds "
             f"--max-total-s {args.max_total_s:.1f}s"
         )
+    if args.max_on_s is not None and planned_on > args.max_on_s:
+        ap.error(
+            f"planned continuous laser-on {planned_on:.1f}s exceeds "
+            f"--max-on-s {args.max_on_s:.1f}s"
+        )
 
     if not args.execute:
         print("DRY-RUN: no hardware opened and no files written.")
-        print("Would: initial off/zero -> laser ON at 0% -> normal ramp up -> "
-              "pre-off capture -> direct off -> post-off capture.")
+        print("Would: initial off/zero -> laser ON at 0% -> fresh 0% readback -> "
+              "normal ramp up -> pre-off capture -> direct off -> post-off capture.")
         print("Ramp levels:", ramp_up_levels(args.power, ladder))
         print("Ramp dwell per level: %.1fs" % args.ramp_dwell_s)
         print("Planned conservative seconds incl. serial/ramp/cleanup: %.1f / %.1f"
               % (planned, args.max_total_s))
+        print("Planned continuous-on seconds: %.1f; explicit --max-on-s: %s"
+              % (planned_on, "not set (required for --execute)" if args.max_on_s is None
+                 else "%.1fs" % args.max_on_s))
+        print("NOTE: total budget is not laser-on authorization; --max-on-s is separate.")
         print("Settings:", {
             "port": args.port, "power": args.power,
             "shutter": args.shutter, "exposure_ms": args.exposure_ms,
@@ -247,6 +313,8 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         print("REFUSED: --execute requires --allow-laser-on and operator supervision.",
               file=sys.stderr)
         return 2
+    if args.max_on_s is None:
+        ap.error("--execute requires an explicit --max-on-s separate from --max-total-s")
 
     out = require_new_output_dir(args.out)
     if camera_factory is None:
@@ -257,6 +325,7 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         capture_factory = BackgroundFrameCapture
 
     deadline = Deadline(args.max_total_s)
+    on_guard = OnTimeGuard(args.max_on_s)
     camera = None
     laser = None
     capture = None
@@ -270,7 +339,7 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         "phases": {},
         "checks": {},
         "mode": "post_off_frame_stats",
-        "normal_sequence": "initial_off -> laser_on_at_0pct -> ramp_up",
+        "normal_sequence": "initial_off -> laser_on_at_0pct -> fresh_zero_readback -> ramp_up",
         "off_event": "direct_power_zero_then_laser_off",
         "settings": {
             "port": args.port, "power": args.power, "ramp_levels": ladder,
@@ -280,8 +349,11 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
             "offset_x": args.offset_x, "offset_y": args.offset_y,
             "baseline_s": args.baseline_s, "pre_on_s": args.pre_on_s,
             "post_off_s": args.post_off_s, "max_total_s": args.max_total_s,
+            "max_on_s": args.max_on_s,
         },
         "planned_seconds": round(planned, 3),
+        "planned_continuous_on_seconds": round(planned_on, 3),
+        "max_on_s": args.max_on_s,
     }
     initial_off = None
     on_ok = False
@@ -296,6 +368,7 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
     capture_errors = []
     run_completed = False
     sequence_error = None
+    on_guard_error = None
     try:
         deadline.check("before laser connect")
         laser = laser_factory()
@@ -338,39 +411,30 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         # summary baseline is recomputed from phase labels after collection.
         capture.set_phase("ramp_up")
 
-        # Normal order: laser ON at 0%, then ramp power gradually up.
-        deadline.check("before laser on at 0%")
-        on_requested_ns = monotonic_ns()
-        on_error = None
-        try:
-            on_ok = bool(laser.laser_on(verify=True))
-        except Exception as exc:  # noqa: BLE001
-            on_error = f"{type(exc).__name__}: {exc}"
-        on_returned_ns = monotonic_ns()
-        try:
-            on_tx = transaction_summary(getattr(laser, "last_transaction", None))
-        except Exception as exc:  # noqa: BLE001
-            on_tx = {"serialization_error": f"{type(exc).__name__}: {exc}"}
-        on_power_zero_ok = power_readback_confirms(laser, 0)
-        on_record = {
-            "requested_ns": on_requested_ns,
-            "returned_ns": on_returned_ns,
-            "confirmed": bool(on_ok),
-            "power_zero_readback_confirmed": bool(on_power_zero_ok),
-            "error": on_error,
-            "transaction": on_tx,
-        }
+        # Normal order: laser ON at 0%, confirm, immediately obtain a NEW 0%
+        # power readback, then ramp power gradually up.
+        on_guard.start("post_off_on_until_direct_off")
+        on_record = laser_on_with_fresh_zero(laser, deadline, "laser_on_at_0pct")
         summary["events"]["laser_on"] = on_record
-        deadline.check("after laser on at 0%")
+        on_ok = bool(on_record["confirmed"])
+        on_power_zero_ok = bool(on_record["power_zero_readback_confirmed"])
+        on_guard.check("after laser_on/fresh_zero")
+        deadline.check("after laser on/fresh zero")
         if not on_ok:
-            raise RuntimeError("laser_on not confirmed at 0%; refusing power ramp")
+            raise RuntimeError(
+                f"laser_on not confirmed at 0%; refusing fresh zero/dwell/ramp: "
+                f"{on_record.get('on_error')}"
+            )
         if not on_power_zero_ok:
             raise RuntimeError(
-                "power readback at 0% not confirmed after laser_on; refusing ramp"
+                "fresh post-on 0% power readback not confirmed; refusing dwell/ramp: "
+                f"{on_record['fresh_zero']}"
             )
         deadline.sleep(args.ramp_dwell_s, "dwell at 0%")
+        on_guard.check("after 0% dwell")
 
         for level in ramp_up_levels(args.power, ladder):
+            on_guard.check(f"before ramp_up {level}pct")
             record = checkout_power_step(laser, level, deadline, f"ramp_up_{level}pct")
             ramp_records.append(record)
             if not record["confirmed"]:
@@ -379,21 +443,30 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
                     f"power={record['power']} requested={record['power_requested']} "
                     f"valid={record['power_query_valid']} error={record['error']}"
                 )
+            on_guard.check(f"after ramp_up {level}pct")
             deadline.sleep(args.ramp_dwell_s, f"dwell at {level}%")
+            on_guard.check(f"after dwell at {level}%")
         summary["events"]["ramp_up"] = ramp_records
 
         capture.set_phase("laser_on_pre_off")
-        wait_window(deadline, args.pre_on_s, capture, "pre-off window")
+        wait_window(deadline, args.pre_on_s, capture, "pre-off window", on_guard)
         capture.set_phase("off_command_window")
+        on_guard.check("before direct off event")
         off_event = independent_off(laser, "direct_off_event")
         summary["events"]["off_event"] = off_event
+        if off_event["off_confirmed"]:
+            on_guard.check("after direct off event")
+            on_guard.stop()
         summary["events"]["zero_request"] = {
             "host_monotonic_ns": off_event["zero_requested_ns"],
             "host_wall_time_ns": off_event["zero_requested_wall_ns"],
+            "timing_scope": "host call boundary before set_power(0); not serial/physical",
         }
         summary["events"]["off_request"] = {
             "host_monotonic_ns": off_event["off_requested_ns"],
             "host_wall_time_ns": off_event["off_requested_wall_ns"],
+            "process": "called after the zero attempt",
+            "timing_scope": "host call boundary before laser_off; not serial transmit/physical off",
         }
         deadline.check("after direct off event")
         if not off_event["off_confirmed"]:
@@ -456,6 +529,17 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         summary["events"]["final_cleanup"] = cleanup_result
         if cleanup_error:
             summary["final_cleanup_error"] = cleanup_error
+        if on_guard.active:
+            try:
+                on_guard.check("after final cleanup attempt")
+            except Exception as exc:  # noqa: BLE001
+                on_guard_error = f"{type(exc).__name__}: {exc}"
+            try:
+                on_guard.stop()
+            except Exception as exc:  # noqa: BLE001
+                summary.setdefault("on_guard_stop_errors", []).append(
+                    f"{type(exc).__name__}: {exc}"
+                )
         if capture is not None:
             try:
                 capture.stop()
@@ -484,6 +568,12 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
 
     # Build final safety/data verdicts only after all cleanup attempts.
     deadline_exceeded = deadline.elapsed_s() > args.max_total_s
+    on_time_snapshot = on_guard.snapshot()
+    if not on_time_snapshot.get("within_limit") and not on_guard_error:
+        on_guard_error = (
+            f"max-on-s={args.max_on_s:g}s exceeded "
+            f"(max_episode={on_time_snapshot.get('max_episode_s')}s)"
+        )
     safety_checks = {
         "initial_off_zero": bool(initial_off and initial_off.get("both_confirmed")),
         "laser_on_at_0pct": bool(on_ok and on_power_zero_ok),
@@ -491,6 +581,7 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         "off_event_zero": bool(off_event and off_event.get("both_confirmed")),
         "final_cleanup": bool(cleanup_result and cleanup_result.get("both_confirmed")),
         "within_deadline": not deadline_exceeded,
+        "within_max_on": bool(on_time_snapshot.get("within_limit")) and not on_guard_error,
     }
     data_checks = {
         "run_completed": bool(run_completed),
@@ -530,8 +621,13 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         "elapsed_s": round(deadline.elapsed_s(), 3),
         "exceeded": bool(deadline_exceeded),
     }
+    summary["on_time"] = on_time_snapshot
+    if on_guard_error:
+        summary["on_guard_error"] = on_guard_error
     if sequence_error:
         summary["error"] = sequence_error
+    elif on_guard_error:
+        summary["error"] = f"on-time limit failed: {on_guard_error}"
     elif cleanup_error:
         summary["error"] = f"final cleanup failed: {cleanup_error}"
     elif capture_stop_error:

@@ -71,6 +71,9 @@ class LaserController:
         self.power: int | None = None
         self.power_requested: int | None = None
         self.power_query_valid = False
+        # High-resolution monotonic host timestamps for ordering fresh power
+        # readbacks.  On Windows time.monotonic() has ~15.6 ms resolution;
+        # perf_counter() distinguishes back-to-back transactions.
         self.power_read_at_monotonic: float | None = None
         self.power_read_at_wall: float | None = None
         self.power_readback_matches_request: bool | None = None
@@ -263,7 +266,7 @@ class LaserController:
         power_conflict = len(set(power_values)) > 1
         if not defer_commit and power_values and not power_conflict:
             self.power = power_values[-1]
-            self.power_read_at_monotonic = time.monotonic()
+            self.power_read_at_monotonic = time.perf_counter()
             self.power_read_at_wall = time.time()
         parsed = {
             "state_values": list(state_values),
@@ -327,7 +330,7 @@ class LaserController:
         power_conflict = len(set(power_values)) > 1
         if power_values and not power_conflict:
             self.power = power_values[-1]
-            self.power_read_at_monotonic = time.monotonic()
+            self.power_read_at_monotonic = time.perf_counter()
             self.power_read_at_wall = time.time()
             self.power_query_valid = True
             self.power_readback_matches_request = (
@@ -412,7 +415,7 @@ class LaserController:
         tx["frames"] = self._hex_frames(frames)
         if power_values and not power_conflict:
             self.power = power_values[-1]
-            self.power_read_at_monotonic = time.monotonic()
+            self.power_read_at_monotonic = time.perf_counter()
             self.power_read_at_wall = time.time()
             self.power_query_valid = True
             self.power_readback_matches_request = (self.power == pct)

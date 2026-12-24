@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+# Agreed normal power ladder for these ZYLA/SC-5 field experiments.
+APPROVED_RAMP_LEVELS = (0, 30, 50, 80, 100)
+MIN_REPEAT_CYCLES = 3
 
 FRAME_CSV_FIELDS = [
     "host_monotonic_ns",
@@ -85,7 +90,15 @@ class Deadline:
     """Wall-clock budget checked around every serial/stage operation."""
 
     def __init__(self, max_total_s: float):
-        self.limit_s = float(max_total_s)
+        if isinstance(max_total_s, bool):
+            raise ValueError("max_total_s must be a finite positive number")
+        try:
+            limit = float(max_total_s)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("max_total_s must be a finite positive number") from exc
+        if not math.isfinite(limit) or limit <= 0:
+            raise ValueError(f"max_total_s must be finite and positive, got {max_total_s!r}")
+        self.limit_s = limit
         self.start_s = float(time.monotonic())
         self.end_s = self.start_s + self.limit_s
 
@@ -105,10 +118,108 @@ class Deadline:
 
     def sleep(self, seconds: float, stage: str) -> None:
         self.check(stage)
-        seconds = max(0.0, float(seconds))
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"sleep seconds must be finite and non-negative, got {seconds!r}") from exc
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f"sleep seconds must be finite and non-negative, got {seconds!r}")
         if seconds > 0:
             time.sleep(min(seconds, self.remaining_s()))
         self.check(stage)
+
+
+def require_finite(name: str, value: Any, *, minimum: float | None = None,
+                   maximum: float | None = None, allow_minimum: bool = True) -> float:
+    """Return float(value), rejecting NaN/Inf and out-of-range values."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number, got {value!r}") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    if minimum is not None:
+        if allow_minimum and number < minimum:
+            raise ValueError(f"{name} must be >= {minimum:g}, got {value!r}")
+        if not allow_minimum and number <= minimum:
+            raise ValueError(f"{name} must be > {minimum:g}, got {value!r}")
+    if maximum is not None and number > maximum:
+        raise ValueError(f"{name} must be <= {maximum:g}, got {value!r}")
+    return number
+
+
+class OnTimeExceeded(RuntimeError):
+    """Raised when a laser-on episode exceeds the separate on-time limit."""
+
+
+class OnTimeGuard:
+    """Track and bound continuous laser-on episodes separately from total run time."""
+
+    def __init__(self, max_on_s: float):
+        self.limit_s = require_finite("max_on_s", max_on_s, minimum=0.0,
+                                      allow_minimum=False)
+        self.active_start_s: float | None = None
+        self.active_label: str | None = None
+        self.total_s = 0.0
+        self.max_episode_s = 0.0
+        self.episodes: list[dict[str, Any]] = []
+
+    @property
+    def active(self) -> bool:
+        return self.active_start_s is not None
+
+    def start(self, label: str) -> None:
+        if self.active:
+            raise RuntimeError(f"laser-on guard already active: {self.active_label}")
+        self.active_start_s = float(time.monotonic())
+        self.active_label = str(label)
+        self.check("on-time episode start")
+
+    def elapsed_s(self) -> float:
+        if not self.active or self.active_start_s is None:
+            return 0.0
+        return max(0.0, float(time.monotonic()) - self.active_start_s)
+
+    def check(self, stage: str) -> None:
+        if not self.active:
+            return
+        elapsed = self.elapsed_s()
+        if elapsed > self.limit_s:
+            raise OnTimeExceeded(
+                f"max-on-s={self.limit_s:g} exceeded during {self.active_label} "
+                f"at {stage} (elapsed_on={elapsed:.3f}s)"
+            )
+
+    def stop(self) -> float:
+        if not self.active or self.active_start_s is None:
+            return 0.0
+        elapsed = self.elapsed_s()
+        self.total_s += elapsed
+        self.max_episode_s = max(self.max_episode_s, elapsed)
+        self.episodes.append({
+            "label": self.active_label,
+            "elapsed_s": round(elapsed, 6),
+            "limit_s": self.limit_s,
+        })
+        self.active_start_s = None
+        self.active_label = None
+        return elapsed
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "limit_s": self.limit_s,
+            "active": self.active,
+            "active_elapsed_s": round(self.elapsed_s(), 6) if self.active else 0.0,
+            "total_s": round(self.total_s, 6),
+            "max_episode_s": round(self.max_episode_s, 6),
+            "episodes": list(self.episodes),
+            "within_limit": bool(
+                self.max_episode_s <= self.limit_s
+                and (not self.active or self.elapsed_s() <= self.limit_s)
+            ),
+        }
 
 
 def power_readback_confirms(lc: Any, expected: int) -> bool:
@@ -117,6 +228,124 @@ def power_readback_confirms(lc: Any, expected: int) -> bool:
         and getattr(lc, "power", None) == int(expected)
         and getattr(lc, "power_requested", None) == int(expected)
     )
+
+
+def verify_fresh_zero_after_on(lc: Any, deadline: Deadline, label: str) -> dict[str, Any]:
+    """Require a NEW valid, conflict-free 0% power transaction after laser-on.
+
+    The device protocol carried by this controller returns power readback from
+    a CMD_POWER transaction.  This helper therefore sends one explicit 0%
+    power command after the on-state confirmation has completed, clears the
+    reliance on the pre-on cache, and verifies that a new transaction with a
+    new read timestamp and valid 0% readback was committed.
+    """
+    deadline.check(f"before post-on fresh 0% readback {label}")
+    before_tx = getattr(lc, "last_power_transaction", None)
+    before_read_at = getattr(lc, "power_read_at_monotonic", None)
+    requested_ns = monotonic_ns()
+    error = None
+    try:
+        lc.set_power(0)
+    except Exception as exc:  # noqa: BLE001
+        error = f"{type(exc).__name__}: {exc}"
+    returned_ns = monotonic_ns()
+    deadline.check(f"after post-on fresh 0% readback {label}")
+    tx = getattr(lc, "last_power_transaction", None)
+    tx_dict = tx if isinstance(tx, dict) else {}
+    parse = tx_dict.get("response_parse")
+    parse = parse if isinstance(parse, dict) else {}
+    power_values = parse.get("power_values") if isinstance(parse.get("power_values"), list) else []
+    read_at = getattr(lc, "power_read_at_monotonic", None)
+    fresh_transaction = bool(tx is not None and tx is not before_tx)
+    read_changed = bool(read_at is not None and read_at != before_read_at)
+    requested_zero = tx_dict.get("requested") == 0
+    readback_valid = bool(tx_dict.get("readback_valid"))
+    readback_zero = tx_dict.get("readback") == 0
+    tx_match = tx_dict.get("readback_matches_request") is True
+    power_conflict = bool(parse.get("power_conflict"))
+    all_valid_values_zero = bool(power_values) and all(v == 0 for v in power_values)
+    public_zero = power_readback_confirms(lc, 0)
+    zero_confirmed = bool(
+        error is None
+        and fresh_transaction
+        and read_changed
+        and requested_zero
+        and readback_valid
+        and readback_zero
+        and tx_match
+        and not power_conflict
+        and all_valid_values_zero
+        and public_zero
+    )
+    try:
+        tx_summary = power_transaction_summary(tx)
+    except Exception as exc:  # noqa: BLE001
+        tx_summary = {"serialization_error": f"{type(exc).__name__}: {exc}"}
+    return {
+        "label": label,
+        "process": "post_on_fresh_power_zero_readback",
+        "requested_ns": requested_ns,
+        "returned_ns": returned_ns,
+        "fresh_transaction": fresh_transaction,
+        "read_timestamp_changed": read_changed,
+        "previous_read_at_monotonic": before_read_at,
+        "new_read_at_monotonic": read_at,
+        "power_read_at_wall": getattr(lc, "power_read_at_wall", None),
+        "requested": tx_dict.get("requested"),
+        "command_sent": tx_dict.get("command_sent"),
+        "readback_valid": readback_valid,
+        "readback": tx_dict.get("readback"),
+        "readback_matches_request": tx_dict.get("readback_matches_request"),
+        "power_values": list(power_values),
+        "power_conflict": power_conflict,
+        "power": getattr(lc, "power", None),
+        "power_requested": getattr(lc, "power_requested", None),
+        "power_query_valid": bool(getattr(lc, "power_query_valid", False)),
+        "zero_confirmed": zero_confirmed,
+        "error": error,
+        "transaction": tx_summary,
+        "timing_note": (
+            "fresh power transaction requested after on-state confirmation; "
+            "timestamps are host call boundaries, not serial transmit/physical "
+            "power-change instants"
+        ),
+    }
+
+
+def laser_on_with_fresh_zero(lc: Any, deadline: Deadline, label: str) -> dict[str, Any]:
+    """Command ON, confirm state, then immediately require a fresh 0% readback."""
+    deadline.check(f"before {label}")
+    on_requested_ns = monotonic_ns()
+    on_error = None
+    on_ok = False
+    try:
+        on_ok = bool(lc.laser_on(verify=True))
+    except Exception as exc:  # noqa: BLE001
+        on_error = f"{type(exc).__name__}: {exc}"
+    on_returned_ns = monotonic_ns()
+    try:
+        on_tx = transaction_summary(getattr(lc, "last_transaction", None))
+    except Exception as exc:  # noqa: BLE001
+        on_tx = {"serialization_error": f"{type(exc).__name__}: {exc}"}
+    record = {
+        "label": label,
+        "process": "laser_on_then_fresh_zero",
+        "confirmed": bool(on_ok),
+        "on_error": on_error,
+        "requested_ns": on_requested_ns,
+        "returned_ns": on_returned_ns,
+        "transaction": on_tx,
+        "fresh_zero": None,
+        "power_zero_readback_confirmed": False,
+    }
+    if not on_ok:
+        record["fresh_zero_skipped_reason"] = "laser_on state not confirmed"
+        return record
+    deadline.check(f"after {label} state confirmation")
+    fresh = verify_fresh_zero_after_on(lc, deadline, label)
+    record["fresh_zero"] = fresh
+    record["power_zero_readback_confirmed"] = bool(fresh["zero_confirmed"])
+    return record
 
 
 def independent_off(lc: Any, label: str) -> dict[str, Any]:
@@ -166,6 +395,12 @@ def independent_off(lc: Any, label: str) -> dict[str, Any]:
     )
     return {
         "label": label,
+        "process": "power_zero_then_laser_off",
+        "timing_scope": (
+            "host monotonic/wall call boundaries: zero request boundary, then "
+            "off-call boundary after the zero attempt; these are NOT actual "
+            "serial transmit times or physical light-off instants"
+        ),
         "zero_requested_ns": zero_requested_ns,
         "zero_requested_wall_ns": zero_requested_wall_ns,
         "zero_returned_ns": zero_returned_ns,
@@ -190,7 +425,13 @@ def parse_ramp_levels(text: str) -> list[int]:
         part = part.strip()
         if not part:
             continue
-        value = int(round(float(part)))
+        try:
+            numeric = float(part)
+        except ValueError as exc:
+            raise ValueError(f"ramp level is not numeric: {part!r}") from exc
+        if not math.isfinite(numeric):
+            raise ValueError(f"ramp level must be finite: {part!r}")
+        value = int(round(numeric))
         if value < 0 or value > 100:
             raise ValueError(f"ramp level outside 0..100: {part}")
         if value not in values:
@@ -198,6 +439,21 @@ def parse_ramp_levels(text: str) -> list[int]:
     if 0 not in values:
         values.append(0)
     return sorted(values)
+
+
+def validate_ramp_ladder(ladder: list[int], target: float) -> None:
+    """Reject custom ladders that skip the agreed intermediate levels."""
+    target_i = int(round(float(target)))
+    required = [
+        level for level in APPROVED_RAMP_LEVELS
+        if 0 < int(level) < target_i
+    ]
+    missing = [level for level in required if int(level) not in {int(v) for v in ladder}]
+    if missing:
+        raise ValueError(
+            "custom ramp levels must include the agreed intermediate ladder "
+            f"{required} below target {target_i}%; missing={missing}"
+        )
 
 
 def ramp_up_levels(target: float, ladder: list[int]) -> list[int]:
@@ -389,7 +645,24 @@ def phase_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for phase, entries in by_phase.items():
         means = [float(r["pixel_mean"]) for r in entries]
         maxima = [int(r["pixel_max"]) for r in entries]
-        result[phase] = {
+
+        def _optional_values(key: str) -> list[float]:
+            values = []
+            for entry in entries:
+                value = entry.get(key)
+                if value is None:
+                    continue
+                try:
+                    values.append(float(value))
+                except (TypeError, ValueError):
+                    continue
+            return values
+
+        p99s = _optional_values("pixel_p99")
+        ge500 = _optional_values("count_ge_500")
+        ge1000 = _optional_values("count_ge_1000")
+        ge55000 = _optional_values("count_ge_55000")
+        summary = {
             "frames": len(entries),
             "mean_avg": round(sum(means) / len(means), 3),
             "mean_min": min(means),
@@ -398,6 +671,19 @@ def phase_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "host_first_ns": entries[0]["host_monotonic_ns"],
             "host_last_ns": entries[-1]["host_monotonic_ns"],
         }
+        if p99s:
+            summary["pixel_p99_avg"] = round(sum(p99s) / len(p99s), 3)
+            summary["pixel_p99_max"] = max(p99s)
+        if ge500:
+            summary["count_ge_500_avg"] = round(sum(ge500) / len(ge500), 3)
+            summary["count_ge_500_max"] = int(max(ge500))
+        if ge1000:
+            summary["count_ge_1000_avg"] = round(sum(ge1000) / len(ge1000), 3)
+            summary["count_ge_1000_max"] = int(max(ge1000))
+        if ge55000:
+            summary["count_ge_55000_avg"] = round(sum(ge55000) / len(ge55000), 3)
+            summary["count_ge_55000_max"] = int(max(ge55000))
+        result[phase] = summary
     return result
 
 
@@ -407,22 +693,27 @@ def capture_for(
     phase: str,
     rows: list[dict[str, Any]],
     deadline: Deadline | None = None,
+    on_guard: "OnTimeGuard | None" = None,
 ) -> int:
     """Synchronously capture scalar rows for a wall-clock window.
 
-    When a Deadline is supplied it is checked before and after each blocking
-    frame read, so an overrun cannot wait for the loop-end check only.
+    When a Deadline/OnTimeGuard is supplied it is checked before and after
+    each blocking frame read, so an overrun cannot wait for the loop-end check.
     """
     end = time.monotonic() + max(0.0, float(seconds))
     count = 0
     while True:
         if deadline is not None:
             deadline.check(f"capture {phase}")
+        if on_guard is not None:
+            on_guard.check(f"capture {phase}")
         if time.monotonic() >= end:
             break
         image = camera.read_newest_image()
         if deadline is not None:
             deadline.check(f"capture {phase} read")
+        if on_guard is not None:
+            on_guard.check(f"capture {phase} read")
         host_ns = monotonic_ns()
         rows.append(frame_row(camera, image, phase=phase, host_monotonic_ns=host_ns))
         count += 1

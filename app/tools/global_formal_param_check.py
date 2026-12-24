@@ -5,8 +5,11 @@ the Andor camera only when ``--execute`` is supplied, reads per-frame metadata,
 and writes scalar CSV rows plus a JSON validation summary (no images/HDF5).
 
 Nominal formal defaults mirror the existing fly-scan controls: Global shutter,
-0.4 ms exposure, 11.73 ms frame period.  Confirm exposure/ROI/period and
-operator authorization before an actual field run.
+0.4 ms exposure, 11.73 ms frame period.  ROI position is explicit:
+``--roi-role centered_baseline`` requires offset (0,0) (centered reference
+only), while ``--roi-role formal_optical_path`` requires offset (2,82) for the
+known formal optical path.  Confirm exposure/ROI/period and operator
+authorization before an actual field run.
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ from laser_camera_field_common import (  # noqa: E402
     configure_camera,
     frame_row,
     phase_summary,
+    require_finite,
     require_new_output_dir,
     write_frames_csv,
     write_json,
@@ -99,22 +103,43 @@ def main(argv=None):
     ap.add_argument("--height", type=int, default=1024)
     ap.add_argument("--offset-x", type=int, default=0)
     ap.add_argument("--offset-y", type=int, default=0)
+    ap.add_argument("--roi-role", choices=["centered_baseline", "formal_optical_path"],
+                    default="centered_baseline",
+                    help="explicit role; formal optical path requires offset (2,82)")
     ap.add_argument("--serial", default=None)
     ap.add_argument("--cooling", action="store_true")
     args = ap.parse_args(argv)
 
+    try:
+        require_finite("--exposure-ms", args.exposure_ms, minimum=0.0,
+                       allow_minimum=False)
+        require_finite("--period-ms", args.period_ms, minimum=0.0,
+                       allow_minimum=False)
+    except ValueError as exc:
+        ap.error(str(exc))
     if args.frames < 2:
         ap.error("--frames must be >= 2")
-    if args.exposure_ms <= 0 or args.period_ms <= 0:
-        ap.error("exposure/period must be positive")
+    expected_offsets = {
+        "centered_baseline": (0, 0),
+        "formal_optical_path": (2, 82),
+    }[args.roi_role]
+    if (args.offset_x, args.offset_y) != expected_offsets:
+        ap.error(
+            f"--roi-role {args.roi_role} requires offset "
+            f"({expected_offsets[0]},{expected_offsets[1]}), got "
+            f"({args.offset_x},{args.offset_y}); default (0,0) is only the centered baseline"
+        )
     if not args.execute:
         print("DRY-RUN: no hardware opened and no files written.")
         print("Would validate Global shutter camera-only with:", {
             "frames": args.frames, "exposure_ms": args.exposure_ms,
             "period_ms": args.period_ms, "width": args.width,
             "height": args.height, "offset_x": args.offset_x,
-            "offset_y": args.offset_y, "out": args.out,
+            "offset_y": args.offset_y, "roi_role": args.roi_role,
+            "out": args.out,
         })
+        print("ROI role:", args.roi_role,
+              "(centered_baseline offset 0,0; formal_optical_path offset 2,82)")
         return 0
 
     out = require_new_output_dir(args.out)
@@ -134,7 +159,9 @@ def main(argv=None):
             "height": args.height,
             "offset_x": args.offset_x,
             "offset_y": args.offset_y,
+            "roi_role": args.roi_role,
         },
+        "roi_role": args.roi_role,
     }
     rows = []
     try:

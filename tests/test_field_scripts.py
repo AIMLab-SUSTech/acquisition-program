@@ -76,20 +76,25 @@ class FakeLaser:
         off_plan=None,
         on_ok=True,
         bad_steps=(),
+        fresh_zero_ok=True,
     ):
         self.zero_ok = zero_ok
         self.zero_raises_after_on = zero_raises_after_on
         self.off_plan = list(off_plan) if off_plan is not None else []
         self.on_ok = on_ok
         self.bad_steps = set(bad_steps)
+        self.fresh_zero_ok = fresh_zero_ok
         self.calls = []
         self.on_calls = 0
         self.off_calls = 0
         self.power = None
         self.power_requested = None
         self.power_query_valid = False
+        self.power_read_at_monotonic = None
+        self.power_read_at_wall = None
         self.last_power_transaction = None
         self.last_transaction = None
+        self._read_clock = 0.0
 
     def connect(self, port):
         self.calls.append(("connect", port))
@@ -104,16 +109,35 @@ class FakeLaser:
             self.last_power_transaction = {"requested": 0, "simulated_error": True}
             raise TimeoutError("simulated zero timeout")
         self.power_requested = percent
-        self.last_power_transaction = {"requested": percent}
-        if percent in self.bad_steps:
-            self.power_query_valid = False
-            return percent
+        readback_valid = True
         if percent == 0 and not self.zero_ok:
-            self.power = 0
+            readback_valid = False
+        if 0 < percent in self.bad_steps:
+            readback_valid = False
+        if percent == 0 and self.on_calls > 0 and not self.fresh_zero_ok:
+            readback_valid = False
+        if readback_valid:
+            self.power = percent
+            self.power_query_valid = True
+            self._read_clock += 1.0
+            self.power_read_at_monotonic = self._read_clock
+            self.power_read_at_wall = self._read_clock
+        else:
             self.power_query_valid = False
-            return percent
-        self.power = percent
-        self.power_query_valid = True
+        self.last_power_transaction = {
+            "requested": percent,
+            "command_sent": True,
+            "readback_valid": readback_valid,
+            "readback": percent if readback_valid else None,
+            "readback_matches_request": bool(readback_valid),
+            "power": self.power,
+            "power_requested": self.power_requested,
+            "power_query_valid": self.power_query_valid,
+            "response_parse": {
+                "power_values": [percent] if readback_valid else [],
+                "power_conflict": False,
+            },
+        }
         return percent
 
     def laser_on(self, verify=True):
@@ -261,7 +285,7 @@ class FakeDarkfieldCapture:
         self.dark_mean = float(dark_mean)
         self.ticker = ticker if ticker is not None else field_common.monotonic_ns
 
-    def __call__(self, camera, seconds, phase, rows, deadline=None):
+    def __call__(self, camera, seconds, phase, rows, deadline=None, on_guard=None):
         if "bright" in phase:
             cycle = int(str(phase).split("_")[1])
             mean = self.bright_means[cycle - 1]
@@ -353,7 +377,7 @@ class FieldScriptSafetyTests(unittest.TestCase):
             "--execute", "--allow-laser-on",
             "--power", "80",
             "--baseline-s", "0", "--pre-on-s", "0", "--post-off-s", "0",
-            "--max-total-s", "600",
+            "--max-total-s", "600", "--max-on-s", "600",
         ]
         if extra:
             args.extend(extra)
@@ -377,7 +401,8 @@ class FieldScriptSafetyTests(unittest.TestCase):
             "--execute", "--allow-laser-on",
             "--power", "80", "--cycles", str(cycles), "--mode", mode,
             "--dark-s", "0", "--bright-s", "0", "--settle-s", "0",
-            "--max-total-s", "600",
+            "--initial-dark-s", "0",
+            "--max-total-s", "600", "--max-on-s", "600",
         ]
         if extra:
             args.extend(extra)
@@ -517,6 +542,7 @@ class FieldScriptSafetyTests(unittest.TestCase):
             if c[0] == "set_power" and c[1] != 0
         ]
         self.assertEqual(before_on_nonzero, [])
+        self.assertEqual(calls[on_index + 1], ("set_power", 0))  # fresh post-on readback
         ramp = [
             c[1] for c in calls[on_index:]
             if c[0] == "set_power" and c[1] != 0
@@ -535,7 +561,8 @@ class FieldScriptSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rc, summary = self._run_dark(
                 Path(tmp) / "out", laser=laser,
-                capture_fn=FakeDarkfieldCapture([200.0]),
+                capture_fn=FakeDarkfieldCapture([200.0, 200.0, 200.0]),
+                cycles=3,
                 deadline_cls=RecordingDeadline,
             )
         self.assertEqual(rc, 0, summary.get("error"))
@@ -545,14 +572,15 @@ class FieldScriptSafetyTests(unittest.TestCase):
             [c for c in calls[:on_index] if c[0] == "set_power" and c[1] != 0],
             [],
         )
+        self.assertEqual(calls[on_index + 1], ("set_power", 0))  # fresh post-on readback
         powers = [
             c[1] for c in calls[on_index:]
             if c[0] == "set_power" and c[1] != 0
         ]
-        self.assertEqual(powers, [30, 50, 80, 50, 30])
+        self.assertEqual(powers, [30, 50, 80, 50, 30] * 3)
         self.assertGreaterEqual(
             sum(1 for s in RecordingDeadline.instances[-1].sleeps if abs(s - 2.0) < 1e-9),
-            7,
+            19,
         )
 
     def test_ramp_dwell_below_two_seconds_rejected(self):
@@ -692,6 +720,349 @@ class FieldScriptSafetyTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     module.main(args)
 
+    def test_post_on_stale_zero_cache_is_not_accepted(self):
+        for entry in ("post", "dark"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as tmp:
+                laser = FakeLaser(fresh_zero_ok=False)
+                RecordingDeadline.instances.clear()
+                out = Path(tmp) / "out"
+                if entry == "post":
+                    rc, summary = self._run_post(
+                        out, laser=laser, capture=FakeCapture(),
+                        deadline_cls=RecordingDeadline,
+                    )
+                    safety_key = "laser_on_at_0pct"
+                else:
+                    rc, summary = self._run_dark(
+                        out, laser=laser,
+                        capture_fn=FakeDarkfieldCapture([200.0, 200.0, 200.0]),
+                        cycles=3, deadline_cls=RecordingDeadline,
+                    )
+                    safety_key = "laser_on"
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(laser.on_calls, 1)
+                self.assertFalse(any(
+                    c[0] == "set_power" and c[1] != 0 for c in laser.calls
+                ))
+                self.assertGreaterEqual(laser.off_calls, 2)
+                self.assertFalse(summary["checks"]["safety"][safety_key])
+                self.assertFalse(summary["ok"])
+                self.assertFalse(any(
+                    abs(s - 2.0) < 1e-9
+                    for deadline in RecordingDeadline.instances
+                    for s in deadline.sleeps
+                ))
+
+    def test_deadline_and_on_guard_reject_nonfinite_values(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                field_common.Deadline(bad)
+            with self.assertRaises(ValueError):
+                field_common.OnTimeGuard(bad)
+        deadline = field_common.Deadline(10.0)
+        with self.assertRaises(ValueError):
+            deadline.sleep(float("nan"), "bad sleep")
+
+    def test_on_time_guard_bounds_continuous_laser_on_episode(self):
+        guard = field_common.OnTimeGuard(1.0)
+        with mock.patch.object(
+            field_common.time, "monotonic", side_effect=[0.0, 0.0, 2.0, 2.0]
+        ):
+            guard.start("episode")
+            with self.assertRaises(field_common.OnTimeExceeded):
+                guard.check("during episode")
+            guard.stop()
+        self.assertFalse(guard.active)
+        self.assertGreater(guard.max_episode_s, 1.0)
+
+    def test_nonfinite_duration_threshold_and_power_arguments_rejected(self):
+        post_options = [
+            "--baseline-s", "--pre-on-s", "--post-off-s", "--ramp-dwell-s",
+            "--max-total-s", "--max-on-s", "--min-bright-contrast",
+            "--exposure-ms", "--period-ms",
+        ]
+        dark_options = [
+            "--initial-dark-s", "--dark-s", "--bright-s", "--settle-s",
+            "--ramp-dwell-s", "--max-total-s", "--max-on-s",
+            "--min-bright-contrast", "--max-bright-rel-range",
+            "--max-dark-rel-range", "--max-dark-drift",
+            "--max-dark-local-high-excess", "--max-dark-bright-spot-excess",
+            "--max-bright-net-rel-range", "--exposure-ms", "--period-ms",
+        ]
+        for module, options in (
+            (post_off_frame_stats, post_options),
+            (darkfield_recovery_test, dark_options),
+        ):
+            for option in options:
+                with self.subTest(module=module.__name__, option=option), \
+                     tempfile.TemporaryDirectory() as tmp, \
+                     contextlib.redirect_stderr(io.StringIO()):
+                    args = [
+                        "--out", str(Path(tmp) / "out"), "--power", "80",
+                        option, "nan",
+                    ]
+                    with self.assertRaises(SystemExit):
+                        module.main(args)
+            with self.subTest(module=module.__name__, option="--power"), \
+                 tempfile.TemporaryDirectory() as tmp, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                args = ["--out", str(Path(tmp) / "out"), "--power", "nan"]
+                with self.assertRaises(SystemExit):
+                    module.main(args)
+
+    def test_custom_ramp_ladder_must_keep_agreed_intermediates(self):
+        for module, extra in (
+            (post_off_frame_stats, ["--power", "80"]),
+            (darkfield_recovery_test, ["--power", "80"]),
+        ):
+            for ladder in ("0,80", "0,20,40,80"):
+                with self.subTest(module=module.__name__, ladder=ladder), \
+                     tempfile.TemporaryDirectory() as tmp, \
+                     contextlib.redirect_stderr(io.StringIO()):
+                    args = [
+                        "--out", str(Path(tmp) / "out"),
+                        "--ramp-levels", ladder,
+                    ] + extra
+                    with self.assertRaises(SystemExit):
+                        module.main(args)
+
+    def test_execute_requires_explicit_max_on_separate_from_total(self):
+        for module, extra in (
+            (post_off_frame_stats, []),
+            (darkfield_recovery_test, []),
+        ):
+            with self.subTest(module=module.__name__), \
+                 tempfile.TemporaryDirectory() as tmp, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                args = [
+                    "--out", str(Path(tmp) / "out"), "--power", "80",
+                    "--execute", "--allow-laser-on",
+                ] + extra
+                with self.assertRaises(SystemExit):
+                    module.main(args)
+            with self.subTest(module=module.__name__, mode="dry-run-too-low"), \
+                 tempfile.TemporaryDirectory() as tmp, \
+                 contextlib.redirect_stderr(io.StringIO()):
+                args = [
+                    "--out", str(Path(tmp) / "out"), "--power", "80",
+                    "--max-on-s", "1.0",
+                ] + extra
+                with self.assertRaises(SystemExit):
+                    module.main(args)
+
+    def test_darkfield_baseline_drift_local_high_and_minimum_cycles(self):
+        args = types.SimpleNamespace(**darkfield_recovery_test.DEFAULTS)
+        args.power = 80
+        args.mode = "power_zero"
+        cycle_meta = [
+            {"cycle": i, "bright_phase": "b", "dark_phase": "d"}
+            for i in range(1, 4)
+        ]
+        phases = {
+            "initial_dark_0pct": {"mean_avg": 102.5},
+            "b": {"mean_avg": 300.0},
+            "d": {"mean_avg": 180.0},
+        }
+        one = darkfield_recovery_test.evaluate_cycles(cycle_meta[:1], phases, args)
+        three = darkfield_recovery_test.evaluate_cycles(cycle_meta, phases, args)
+        self.assertFalse(one["cycle_count_ok"])
+        self.assertFalse(one["bright_repeatability_ok"])
+        self.assertFalse(one["dark_repeatability_ok"])
+        self.assertFalse(one["bright_net_repeatability_ok"])
+        self.assertTrue(three["cycle_count_ok"])
+        self.assertTrue(three["all_bright_responses_ok"])
+        self.assertFalse(three["dark_baseline_drift_ok"])
+        self.assertFalse(three["all_metrics_ok"])
+
+        good_phases = {
+            "initial_dark_0pct": {
+                "mean_avg": 100.0, "pixel_p99_max": 110.0,
+                "count_ge_1000_max": 0,
+            },
+            "b": {
+                "mean_avg": 300.0, "pixel_p99_max": 500.0,
+                "count_ge_1000_max": 1,
+            },
+            "d": {
+                "mean_avg": 100.0, "pixel_p99_max": 115.0,
+                "count_ge_1000_max": 0,
+            },
+        }
+        good = darkfield_recovery_test.evaluate_cycles(cycle_meta, good_phases, args)
+        self.assertTrue(good["cycle_count_ok"])
+        self.assertTrue(good["dark_baseline_drift_ok"])
+        self.assertTrue(good["dark_local_high_ok"])
+        self.assertTrue(good["dark_abnormal_bright_spots_ok"])
+        self.assertTrue(good["bright_net_repeatability_ok"])
+        self.assertTrue(good["all_metrics_ok"])
+
+    def test_darkfield_local_high_and_abnormal_bright_spot_detection(self):
+        args = types.SimpleNamespace(**darkfield_recovery_test.DEFAULTS)
+        args.power = 80
+        args.mode = "power_zero"
+        cycle_meta = [
+            {"cycle": i, "bright_phase": "b", "dark_phase": "d"}
+            for i in range(1, 4)
+        ]
+        phases = {
+            "initial_dark_0pct": {
+                "mean_avg": 100.0, "pixel_p99_max": 110.0,
+                "count_ge_1000_max": 0,
+            },
+            "b": {
+                "mean_avg": 300.0, "pixel_p99_max": 500.0,
+                "count_ge_1000_max": 1,
+            },
+            "d": {
+                "mean_avg": 100.0, "pixel_p99_max": 190.0,
+                "count_ge_1000_max": 2,
+            },
+        }
+        metrics = darkfield_recovery_test.evaluate_cycles(cycle_meta, phases, args)
+        self.assertTrue(metrics["dark_baseline_drift_ok"])
+        self.assertFalse(metrics["dark_local_high_ok"])
+        self.assertFalse(metrics["dark_abnormal_bright_spots_ok"])
+        self.assertFalse(metrics["all_metrics_ok"])
+
+    def test_bright_net_repeatability_detects_residual_signal_drift(self):
+        args = types.SimpleNamespace(**darkfield_recovery_test.DEFAULTS)
+        args.power = 80
+        args.mode = "power_zero"
+        cycle_meta = [
+            {"cycle": i, "bright_phase": f"b{i}", "dark_phase": f"d{i}"}
+            for i in range(1, 4)
+        ]
+        phases = {
+            "initial_dark_0pct": {
+                "mean_avg": 100.0, "pixel_p99_max": 110.0,
+                "count_ge_1000_max": 0,
+            },
+            "b1": {"mean_avg": 300.0, "pixel_p99_max": 500.0, "count_ge_1000_max": 1},
+            "b2": {"mean_avg": 360.0, "pixel_p99_max": 500.0, "count_ge_1000_max": 1},
+            "b3": {"mean_avg": 300.0, "pixel_p99_max": 500.0, "count_ge_1000_max": 1},
+            "d1": {"mean_avg": 100.0, "pixel_p99_max": 115.0, "count_ge_1000_max": 0},
+            "d2": {"mean_avg": 100.0, "pixel_p99_max": 115.0, "count_ge_1000_max": 0},
+            "d3": {"mean_avg": 100.0, "pixel_p99_max": 115.0, "count_ge_1000_max": 0},
+        }
+        metrics = darkfield_recovery_test.evaluate_cycles(cycle_meta, phases, args)
+        self.assertTrue(metrics["bright_repeatability_ok"])
+        self.assertTrue(metrics["dark_repeatability_ok"])
+        self.assertFalse(metrics["bright_net_repeatability_ok"])
+        self.assertFalse(metrics["all_metrics_ok"])
+
+    def test_real_controller_requires_fresh_post_on_zero_readback(self):
+        from laser_controller import (
+            CMD_POWER,
+            LASER_OFF_FRAME,
+            LASER_ON_FRAME,
+            STATUS_QUERY_FRAME,
+            LaserController,
+        )
+
+        def make_controller(power_responses):
+            controller = LaserController()
+            controller.action_settle_s = 0.0
+            controller.status_interval_s = 0.0
+            controller.status_wait_s = 0.0
+            controller.action_retry_interval_s = 0.0
+            state = {"value": 0xB0}
+            power_index = {"value": 0}
+
+            def power_frame(value):
+                body = bytes([1, CMD_POWER, 1, value])
+                return b"\xaa\x55" + body + bytes([(-sum(body)) % 256, 13])
+
+            def state_frame(value):
+                body = bytes([1, 0x02, 1, value])
+                return b"\xaa\x55" + body + bytes([(-sum(body)) % 256, 13])
+
+            def send(frame, wait_s=0):
+                if frame == LASER_ON_FRAME:
+                    state["value"] = 0x0B
+                if frame == LASER_OFF_FRAME:
+                    state["value"] = 0xB0
+                if len(frame) > 3 and frame[3] == CMD_POWER:
+                    index = power_index["value"]
+                    power_index["value"] += 1
+                    response = power_responses[index] if index < len(power_responses) else 0
+                    frames = [] if response is None else [power_frame(response)]
+                elif frame == STATUS_QUERY_FRAME:
+                    frames = [state_frame(state["value"])]
+                else:
+                    frames = []
+                controller._update_state(frames)
+                return frames
+
+            controller._send = send
+            return controller
+
+        controller = make_controller([0, 0])
+        initial = field_common.independent_off(controller, "initial")
+        self.assertTrue(initial["both_confirmed"])
+        before_stamp = controller.power_read_at_monotonic
+        result = darkfield_recovery_test.command_on(
+            controller, field_common.Deadline(10.0), "mock_on"
+        )
+        self.assertTrue(result["confirmed"])
+        self.assertTrue(result["power_zero_readback_confirmed"])
+        self.assertTrue(result["fresh_zero"]["fresh_transaction"])
+        self.assertNotEqual(before_stamp, controller.power_read_at_monotonic)
+
+        stale = make_controller([0, None])
+        initial2 = field_common.independent_off(stale, "initial2")
+        self.assertTrue(initial2["both_confirmed"])
+        stale_stamp = stale.power_read_at_monotonic
+        result2 = darkfield_recovery_test.command_on(
+            stale, field_common.Deadline(10.0), "mock_stale_on"
+        )
+        self.assertTrue(result2["confirmed"])
+        self.assertFalse(result2["power_zero_readback_confirmed"])
+        self.assertEqual(stale_stamp, stale.power_read_at_monotonic)
+        self.assertFalse(result2["fresh_zero"]["zero_confirmed"])
+
+    def test_planned_budgets_include_fresh_readback_baseline_and_settle(self):
+        expected = {
+            ("post", 80): (48.3, 23.5),
+            ("post", 100): (51.3, 26.5),
+            ("power_zero", 80): (88.0, 75.0),
+            ("power_zero", 100): (106.0, 93.0),
+            ("full_off_restart", 80): (123.5, 33.5),
+            ("full_off_restart", 100): (141.5, 39.5),
+        }
+        for power in (80, 100):
+            post_args = types.SimpleNamespace(**post_off_frame_stats.DEFAULTS)
+            post_args.power = power
+            key = ("post", power)
+            total, on_time = expected[key]
+            self.assertAlmostEqual(
+                post_off_frame_stats.planned_seconds(post_args), total, places=6
+            )
+            self.assertAlmostEqual(
+                post_off_frame_stats.planned_on_seconds(post_args), on_time, places=6
+            )
+        for mode in ("power_zero", "full_off_restart"):
+            for power in (80, 100):
+                args = types.SimpleNamespace(**darkfield_recovery_test.DEFAULTS)
+                args.power = power
+                args.mode = mode
+                total, on_time = expected[(mode, power)]
+                self.assertAlmostEqual(
+                    darkfield_recovery_test.planned_seconds(args), total, places=6
+                )
+                self.assertAlmostEqual(
+                    darkfield_recovery_test.planned_on_seconds(args), on_time, places=6
+                )
+
+    def test_darkfield_requires_at_least_three_cycles_for_repeatability(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             contextlib.redirect_stderr(io.StringIO()):
+            args = [
+                "--out", str(Path(tmp) / "out"), "--power", "80",
+                "--min-repeat-cycles", "2",
+            ]
+            with self.assertRaises(SystemExit):
+                darkfield_recovery_test.main(args)
+
     def test_roi_absolute_position_and_center_baseline(self):
         camera = FakeRoiCamera(770, 650)
         config = configure_camera(
@@ -722,6 +1093,27 @@ class FieldScriptSafetyTests(unittest.TestCase):
                 camera, shutter="Global", exposure_ms=0.4, period_ms=11.73,
                 width=1024, height=1024, offset_x=800, offset_y=82,
             )
+
+    def test_global_formal_roi_role_and_nonfinite_validation(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             contextlib.redirect_stderr(io.StringIO()):
+            base = ["--out", str(Path(tmp) / "out")]
+            with self.assertRaises(SystemExit):
+                global_formal_param_check.main(
+                    base + ["--roi-role", "formal_optical_path"]
+                )
+            with self.assertRaises(SystemExit):
+                global_formal_param_check.main(base + ["--exposure-ms", "nan"])
+            with self.assertRaises(SystemExit):
+                global_formal_param_check.main(base + ["--period-ms", "inf"])
+        with tempfile.TemporaryDirectory() as tmp, \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = global_formal_param_check.main([
+                "--out", str(Path(tmp) / "out"),
+                "--roi-role", "formal_optical_path",
+                "--offset-x", "2", "--offset-y", "82",
+            ])
+            self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":
