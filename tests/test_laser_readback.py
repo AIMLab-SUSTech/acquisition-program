@@ -57,6 +57,7 @@ class LaserReadbackTests(unittest.TestCase):
 
     def test_command_response_alone_is_not_confirmation(self):
         controller = make_controller()
+        controller.state = "on"  # old cached on must not confirm either
         controller.action_attempts = 1
         reads = iter(["off", "off", "off"])
 
