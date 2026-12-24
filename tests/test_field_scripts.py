@@ -522,6 +522,8 @@ class FieldScriptSafetyTests(unittest.TestCase):
             if c[0] == "set_power" and c[1] != 0
         ]
         self.assertEqual(ramp, [30, 50, 80])
+        self.assertLess(capture.phases.index("baseline_off"), capture.phases.index("ramp_up"))
+        self.assertLess(capture.phases.index("ramp_up"), capture.phases.index("laser_on_pre_off"))
         self.assertGreaterEqual(
             sum(1 for s in RecordingDeadline.instances[-1].sleeps if abs(s - 2.0) < 1e-9),
             4,

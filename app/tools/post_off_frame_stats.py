@@ -334,6 +334,9 @@ def main(argv=None, *, camera_factory=None, laser_factory=None, capture_factory=
         baseline_rows = [r for r in capture.snapshot() if r.get("phase") == "baseline_off"]
         if not baseline_rows:
             raise RuntimeError("no baseline frames captured")
+        # Do not keep labeling later laser-on/ramp frames as baseline_off:
+        # summary baseline is recomputed from phase labels after collection.
+        capture.set_phase("ramp_up")
 
         # Normal order: laser ON at 0%, then ramp power gradually up.
         deadline.check("before laser on at 0%")
